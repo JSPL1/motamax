@@ -27,7 +27,12 @@
     { key: 'partner', icon: 'i-users', color: 'bg-purple', title: 'Vendor / partner', sub: 'OEMs, distributors, sub‑contractors',
       cta: 'Send partnership enquiry', fields: ['name', 'org', 'phone', 'email', 'interest', 'message'], msg: 'Your products / services and coverage area', interestLabel: 'Partnership type',
       interestOptions: ['OEM / manufacturer', 'Distributor', 'Sub-contractor', 'Service partner', 'Other'] },
+    // MaxTap page only (not in the option cards / chips elsewhere); reaches the CRM as a quotation for the MaxTap app
+    { key: 'maxtap', icon: 'i-phone', color: 'bg-green', title: 'MaxTap demo & quotation', sub: 'See MaxTap live and get pricing for your team', pageOnly: true,
+      sendAs: 'quote', fixedInterest: 'MaxTap attendance app', cta: 'Request MaxTap demo & quote', fields: ['name', 'org', 'phone', 'email', 'city', 'preferredTime', 'message'],
+      msg: 'Number of employees, branches / work sites, and what you need — selfie + GPS punch, shifts, leave, Excel / payroll reports…', timeLabel: 'Preferred demo date', timeType: 'date' },
   ];
+  const LISTED = TYPES.filter((t) => !t.pageOnly);
   const byKey = Object.fromEntries(TYPES.map((t) => [t.key, t]));
   const icon = (id) => `<svg><use href="#${id}"/></svg>`;
 
@@ -66,7 +71,7 @@
           <span class="card-icon ${t.color}">${icon(t.icon)}</span>
           <div><h3>${esc(t.title)}</h3><p>${esc(t.sub)}</p></div>
         </div>
-        ${opts.chips ? `<div class="enq-chips" role="tablist">${TYPES.map((x) => `<button type="button" role="tab" data-type="${x.key}" class="${x.key === t.key ? 'on' : ''}" aria-selected="${x.key === t.key}">${esc(x.title.replace('Request a ', '').replace('Book a free ', '').replace('Get our ', ''))}</button>`).join('')}</div>` : ''}
+        ${opts.chips ? `<div class="enq-chips" role="tablist">${(t.pageOnly ? [t, ...LISTED] : LISTED).map((x) => `<button type="button" role="tab" data-type="${x.key}" class="${x.key === t.key ? 'on' : ''}" aria-selected="${x.key === t.key}">${esc(x.title.replace('Request a ', '').replace('Book a free ', '').replace('Get our ', ''))}</button>`).join('')}</div>` : ''}
         <div class="enq-fields">${t.fields.map((f) => fieldHtml(t, f, uid)).join('')}</div>
         <input type="text" name="company_website" tabindex="-1" autocomplete="off" class="hp" aria-hidden="true">
         <p class="enq-error" role="alert" hidden></p>
@@ -97,7 +102,8 @@
     e.preventDefault();
     const err = $('.enq-error', form);
     const data = Object.fromEntries(new FormData(form));
-    data.type = t.key;
+    data.type = t.sendAs || t.key;
+    if (t.fixedInterest) data.interest = t.fixedInterest;
     data.source = (document.title.split('|')[0] || '').trim() + ' page';
     const problem = !data.name?.trim() ? 'Please enter your name.'
       : (t.emailRequired && !/^\S+@\S+\.\S+$/.test(data.email || '')) ? 'Please enter a valid email address.'
@@ -127,7 +133,7 @@
   const inline = $('#enquiryInline');
   const initialType = new URLSearchParams(location.search).get('type');
   if (optionsHost && inline) {
-    optionsHost.innerHTML = TYPES.map((t, i) => `
+    optionsHost.innerHTML = LISTED.map((t, i) => `
       <button class="enq-option glass" role="tab" data-type="${t.key}" style="--d:${i * 0.06}s">
         <span class="card-icon ${t.color}">${icon(t.icon)}</span>
         <b>${esc(t.title)}</b><small>${esc(t.sub)}</small>

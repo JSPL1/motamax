@@ -67,8 +67,18 @@
 
   /* ---------------- shell ---------------- */
   let NAV_COUNTS = {};
+  /* staff work in one of two workspaces: Enquiries or Service & complaints (chosen after login, switched with the tabs on top) */
+  const SVC_ROUTES = ['complaints', 'complaint', 'cdash', 'reports', 'clients', 'csettings'];
+  const routeName = () => location.hash.replace(/^#\//, '').split('?')[0].split('/')[0];
+  const wsOf = (nm) => (SVC_ROUTES.includes(nm) ? 'svc' : nm === 'account' || nm === 'start' ? null : 'enq');
+  const getWs = () => { try { return sessionStorage.getItem('mmx-ws'); } catch { return null; } };
+  const setWs = (w) => { try { sessionStorage.setItem('mmx-ws', w || ''); } catch { /* ignore */ } };
+  let NAV_WS = null; // the workspace the menu was last drawn for
+  const homeOf = (w) => (w === 'svc' ? '#/complaints' : isAdmin() ? '#/dashboard' : '#/pool');
   function renderNav(counts = NAV_COUNTS) {
     NAV_COUNTS = counts;
+    const ws = isField() ? 'svc' : getWs();
+    NAV_WS = ws;
     const service = [
       ['#/complaints', 'p-tool', isField() ? 'My complaints' : 'Complaints', counts.complaints],
       ['#/cdash', 'p-gauge', isClient() ? 'Overview' : 'Service dashboard'], ['#/reports', 'p-report', 'MIS reports'],
@@ -84,10 +94,22 @@
       ['', '', 'Account'],
       ['#/account', 'p-key', 'My account'],
     ];
-    $('#nav').innerHTML = items.map(([h, i, t, c]) => (h ? `<a href="${h}" data-route="${h}">${icon(i)}<span>${t}</span>${c ? `<b class="p-count">${c}</b>` : ''}</a>` : `<small class="p-nav-h">${t}</small>`)).join('');
+    // staff: only the chosen workspace's menu (plus Account); nothing until one is chosen
+    let shown = items;
+    if (!isField()) {
+      const svcStart = items.findIndex((x) => !x[0] && x[2] === 'Service & complaints'); const accStart = items.findIndex((x) => !x[0] && x[2] === 'Account');
+      const part = ws === 'svc' ? items.slice(svcStart, accStart) : ws === 'enq' ? items.slice(0, svcStart) : [];
+      shown = [...part, ...items.slice(accStart)];
+    }
+    const tabs = isField() ? '' : `<div class="p-ws" role="tablist" aria-label="Workspace">
+      <button type="button" role="tab" data-ws="enq" class="${ws === 'enq' ? 'on' : ''}" aria-selected="${ws === 'enq'}">${icon('p-inbox')}<span>Enquiries</span>${counts.pool ? `<b class="p-count">${counts.pool}</b>` : ''}</button>
+      <button type="button" role="tab" data-ws="svc" class="${ws === 'svc' ? 'on' : ''}" aria-selected="${ws === 'svc'}">${icon('p-tool')}<span>Service &amp; complaints</span>${counts.complaints ? `<b class="p-count">${counts.complaints}</b>` : ''}</button></div>`;
+    $('#nav').innerHTML = tabs + shown.map(([h, i, t, c]) => (h ? `<a href="${h}" data-route="${h}">${icon(i)}<span>${t}</span>${c ? `<b class="p-count">${c}</b>` : ''}</a>` : `<small class="p-nav-h">${t}</small>`)).join('');
+    $$('#nav [data-ws]').forEach((b) => b.addEventListener('click', () => { setWs(b.dataset.ws); const h = homeOf(b.dataset.ws); if (location.hash === h) { renderNav(); route(); } else location.hash = h; }));
+    $('#traffic').hidden = !isField() && ws !== 'enq';
     highlightNav();
     $('#me').innerHTML = `<span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${ME.superAdmin ? 'Super admin' : ME.role === 'admin' ? 'Administrator' : isClient() && ME.company ? esc(ME.company) : roleLabel(ME)}</small></div><button class="p-icon" id="logout" title="Log out" aria-label="Log out">${icon('p-out')}</button>`;
-    $('#logout').addEventListener('click', async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); location.href = '/login.html'; });
+    $('#logout').addEventListener('click', async () => { setWs(''); await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); location.href = '/login.html'; });
   }
   function highlightNav() {
     const base = '#/' + (location.hash.replace(/^#\//, '').split('?')[0].split('/')[0] || 'dashboard');
@@ -140,6 +162,13 @@
     destroyCharts(); highlightNav(); topButton();
     const nm = location.hash.replace(/^#\//, '').split('?')[0].split('/')[0];
     if (isField() && !['complaints', 'complaint', 'cdash', 'reports', 'account'].includes(nm)) { location.hash = '#/complaints'; return; }
+    if (!isField()) {
+      // after login: choose the workspace first; a link into the other workspace switches to it
+      const want = wsOf(nm);
+      if (nm === 'start' || (!getWs() && (!nm || nm === 'dashboard' || nm === 'pool'))) { setWs(''); renderNav(); return viewStart(); }
+      if (want && want !== getWs()) setWs(want);
+      if (getWs() !== NAV_WS) renderNav();
+    }
     const [name, arg] = location.hash.replace(/^#\//, '').split('?')[0].split('/');
     view.innerHTML = '<div class="p-spin center"></div>';
     try {
@@ -163,6 +192,22 @@
     } catch (e) { view.innerHTML = `<div class="p-card p-empty">${esc(e.message)}</div>`; }
   }
   addEventListener('hashchange', route);
+
+  /* ---------------- workspace chooser (staff, after login) ---------------- */
+  function viewStart() {
+    setTitle('Welcome');
+    const c = NAV_COUNTS || {};
+    const card = (w, ic, title, text, stat, col) => `<button type="button" class="p-start-card" data-go="${w}" style="--kc:${col}">
+        <span class="p-start-ic">${icon(ic)}</span><b>${title}</b><span>${text}</span>${stat ? `<em>${stat}</em>` : ''}<i>Open →</i></button>`;
+    view.innerHTML = `<div class="p-start">
+      <h2>Hello ${esc(ME.name.split(' ')[0])}, what would you like to work on?</h2>
+      <p class="p-muted">You can switch any time with the two tabs at the top of the menu.</p>
+      <div class="p-start-grid">
+        ${card('enq', 'p-inbox', 'Enquiries', 'Website leads, the open pool, your bucket, follow-ups and the team' + (isAdmin() ? ', plus website settings.' : '.'), c.pool ? `${c.pool} in the open pool` : '', '#1A9BD7')}
+        ${card('svc', 'p-tool', 'Service &amp; complaints', 'Complaints with TAT, engineer assignment, escalations and MIS reports' + (isAdmin() ? ', plus clients and engineers.' : '.'), c.complaints ? `${c.complaints} open complaint${c.complaints == 1 ? '' : 's'}` : '', '#22B45A')}
+      </div></div>`;
+    $$('[data-go]', view).forEach((b) => b.addEventListener('click', () => { setWs(b.dataset.go); location.hash = homeOf(b.dataset.go); }));
+  }
 
   /* ---------------- dashboard ---------------- */
   async function viewDashboard() {
@@ -1360,8 +1405,10 @@
     }
     $('#boot').remove(); $('#shell').hidden = false;
     syncTheme(); renderNav(); refreshCounts(); if (!isField()) refreshTraffic();
-    if (!location.hash) location.hash = isField() ? '#/complaints' : isAdmin() ? '#/dashboard' : '#/pool';
+    if (!location.hash) location.hash = isField() ? '#/complaints' : getWs() ? homeOf(getWs()) : '#/start';
     route();
     setInterval(() => { refreshCounts(); if (!isField()) refreshTraffic(); }, 60000);
+    // the chooser shows the counts once they arrive
+    setTimeout(() => { if (routeName() === 'start') viewStart(); }, 1500);
   })();
 })();
