@@ -12,8 +12,8 @@ const BROCHURE = () => media.resolveFile('assets/Motamax-Company-Profile.pdf');
 const LOGO = () => media.resolveFile('assets/motamax-logo.png');
 
 const DEFAULTS = {
-  smtp: { host: '', port: 587, secure: false, user: '', pass: '', fromName: 'Motamax India', fromEmail: '', replyTo: '' },
-  imap: { enabled: false, host: '', port: 993, secure: true, user: '', pass: '', sentFolder: 'Sent' },
+  smtp: { host: 'smtpout.secureserver.net', port: 465, secure: true, user: 'maxtap@motamaxindia.com', pass: '', fromName: 'Motamax India', fromEmail: 'maxtap@motamaxindia.com', replyTo: '' },
+  imap: { enabled: true, host: 'imap.secureserver.net', port: 993, secure: true, user: '', pass: '', sentFolder: 'Sent' },
   autoBrochure: true,
 };
 // complaint notifications go from their own mailbox (GoDaddy: maxtap@motamaxindia.com); the password is entered in the portal
@@ -27,9 +27,16 @@ const defaultsFor = (key) => (key === 'mail-complaints' ? COMPLAINT_DEFAULTS : D
 async function loadSettings(store, key = 'mail') {
   const doc = (await store.get('settings', key)) || { id: key };
   const D = defaultsFor(key);
+  const smtp = { ...(doc.smtp || {}) };
+  const imap = { ...(doc.imap || {}) };
+  if (!smtp.pass) {
+    // never set up (no password saved yet): keep showing the GoDaddy mailbox defaults
+    for (const k of ['host', 'port', 'secure', 'user', 'fromEmail']) delete smtp[k];
+    for (const k of ['enabled', 'host', 'port', 'secure']) delete imap[k];
+  }
   return {
-    smtp: { ...D.smtp, ...(doc.smtp || {}) },
-    imap: { ...D.imap, ...(doc.imap || {}) },
+    smtp: { ...D.smtp, ...smtp },
+    imap: { ...D.imap, ...imap },
     autoBrochure: doc.autoBrochure ?? D.autoBrochure,
   };
 }

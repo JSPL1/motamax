@@ -12,8 +12,9 @@ from . import media
 from .security import encrypt, decrypt
 
 DEFAULTS = {
-    'smtp': {'host': '', 'port': 587, 'secure': False, 'user': '', 'pass': '', 'fromName': 'Motamax India', 'fromEmail': '', 'replyTo': ''},
-    'imap': {'enabled': False, 'host': '', 'port': 993, 'secure': True, 'user': '', 'pass': '', 'sentFolder': 'Sent'},
+    'smtp': {'host': 'smtpout.secureserver.net', 'port': 465, 'secure': True, 'user': 'maxtap@motamaxindia.com', 'pass': '',
+             'fromName': 'Motamax India', 'fromEmail': 'maxtap@motamaxindia.com', 'replyTo': ''},
+    'imap': {'enabled': True, 'host': 'imap.secureserver.net', 'port': 993, 'secure': True, 'user': '', 'pass': '', 'sentFolder': 'Sent'},
     'autoBrochure': True,
 }
 # complaint notifications go from their own mailbox (GoDaddy: maxtap@motamaxindia.com); the password is entered in the portal
@@ -23,6 +24,8 @@ COMPLAINT_DEFAULTS = {
     'imap': {'enabled': True, 'host': 'imap.secureserver.net', 'port': 993, 'secure': True, 'user': '', 'pass': '', 'sentFolder': 'Sent'},
     'autoBrochure': False,
 }
+
+SERVER_KEYS = ('host', 'port', 'secure', 'user', 'fromEmail')
 
 
 def _defaults(key):
@@ -38,9 +41,16 @@ class MailError(Exception):
 def load_settings(store, key='mail'):
     doc = store.get('settings', key) or {}
     d = _defaults(key)
+    smtp, imap = dict(doc.get('smtp') or {}), dict(doc.get('imap') or {})
+    if not smtp.get('pass'):
+        # never set up (no password saved yet): keep showing the GoDaddy mailbox defaults
+        for k in SERVER_KEYS:
+            smtp.pop(k, None)
+        for k in ('enabled', 'host', 'port', 'secure'):
+            imap.pop(k, None)
     return {
-        'smtp': {**d['smtp'], **(doc.get('smtp') or {})},
-        'imap': {**d['imap'], **(doc.get('imap') or {})},
+        'smtp': {**d['smtp'], **smtp},
+        'imap': {**d['imap'], **imap},
         'autoBrochure': doc.get('autoBrochure', d['autoBrochure']),
     }
 
