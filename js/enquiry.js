@@ -9,7 +9,7 @@
     'IT infrastructure & networking', 'CCTV, security & access control', 'Telecom, OFC & FTTx', 'Electrical works (HT & LT)',
     'Automation (weighbridge, switch, BPA)', 'AI & video analytics', 'AV, conferencing & displays', 'Data centre',
     'Solar & power backup', 'Walkie-talkie / critical comms', 'Construction site package',
-    'Body-worn cameras', 'Smart home (Aroscai)', 'MaxTap attendance app', 'Other',
+    'Body-worn cameras', 'Smart home automation', 'MaxTap attendance app', 'Other',
   ];
 
   // field keys: name, org, phone, email, city, interest, preferredTime, message

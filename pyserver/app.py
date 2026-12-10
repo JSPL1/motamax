@@ -1175,7 +1175,8 @@ def load_site():
     badges = [{**b, **{k: v for k, v in saved.get(b['id'], {}).items() if k in ('position', 'source', 'enabled')}} for b in DEFAULT_SITE['badges']]
     for b in badges:
         b['position'] = LEGACY_POSITIONS.get(b['position'], b['position'])
-    return {'loader': loader, 'badges': badges, 'showVisitors': doc.get('showVisitors', DEFAULT_SITE['showVisitors'])}
+    return {'loader': loader, 'badges': badges, 'showVisitors': doc.get('showVisitors', DEFAULT_SITE['showVisitors']),
+            'maxtapScreens': bool(doc.get('maxtapScreens', False))}
 
 
 # ---------- social media links (super admin) ----------
@@ -1295,7 +1296,8 @@ def put_site():
             nb['enabled'] = x['enabled']
         badges.append(nb)
     doc = {'id': 'site', 'loader': loader, 'badges': [{k: v for k, v in x.items() if k in ('id', 'position', 'source', 'enabled')} for x in badges],
-           'showVisitors': bool(b.get('showVisitors', cur['showVisitors']))}
+           'showVisitors': bool(b.get('showVisitors', cur['showVisitors'])),
+           'maxtapScreens': bool(b.get('maxtapScreens', cur['maxtapScreens']))}
     if store.get('settings', 'site'):
         store.update('settings', 'site', lambda _: doc)
     else:

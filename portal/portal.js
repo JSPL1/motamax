@@ -916,6 +916,11 @@
         <label class="p-check"><input type="checkbox" id="showVisitors" ${s.showVisitors ? 'checked' : ''}> Show “visitors / today” in the website footer and on the login page</label>
         <p class="p-muted" style="margin:0;font-size:13px">Live numbers are always shown in the left sidebar.</p>
       </div>
+      <div class="p-card">
+        <h3>MaxTap page</h3>
+        <label class="p-check"><input type="checkbox" id="maxtapScreens" ${s.maxtapScreens ? 'checked' : ''}> Show the MaxTap app screenshots (phone in the top banner, “The admin console” and “Made for phones first”)</label>
+        <p class="p-muted" style="margin:0;font-size:13px">Off: the MaxTap page shows only the text, features and demo form. Other pages are not affected.</p>
+      </div>
       <div style="display:flex;justify-content:flex-end"><button class="p-btn p-btn-primary" id="saveSite">Save site settings</button></div>`;
 
     const cur = () => ({ style: $('input[name=style]:checked').value, anim: $('input[name=logoAnim]:checked').value });
@@ -937,10 +942,11 @@
         loader: { style, logoAnim: anim, frequency: $('#freq').value, minMs: +$('#minMs').value },
         badges: $$('.p-badge-card').map((c) => ({ id: c.dataset.id, enabled: $('[data-k=enabled]', c).checked, position: $('[data-k=position]', c).value, source: $('[data-k=source]', c).value })),
         showVisitors: $('#showVisitors').checked,
+        maxtapScreens: $('#maxtapScreens').checked,
       };
       try {
         const saved = await api('/site', { method: 'PUT', body });
-        try { localStorage.setItem('mmx-site', JSON.stringify({ loader: saved.loader, badges: saved.badges, showVisitors: saved.showVisitors })); sessionStorage.removeItem('mmx-loader-seen'); } catch { /* storage unavailable */ }
+        try { localStorage.setItem('mmx-site', JSON.stringify({ loader: saved.loader, badges: saved.badges, showVisitors: saved.showVisitors, maxtapScreens: saved.maxtapScreens })); sessionStorage.removeItem('mmx-loader-seen'); } catch { /* storage unavailable */ }
         toast('Site settings saved — visitors see them on their next visit');
       } catch (err) { toast(err.message, 'err'); }
     });

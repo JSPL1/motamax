@@ -690,7 +690,7 @@ async function loadSite() {
     merged.position = LEGACY_POSITIONS[merged.position] || merged.position;
     return merged;
   });
-  return { loader: { ...DEFAULT_SITE.loader, ...(doc.loader || {}) }, badges, showVisitors: doc.showVisitors ?? DEFAULT_SITE.showVisitors };
+  return { loader: { ...DEFAULT_SITE.loader, ...(doc.loader || {}) }, badges, showVisitors: doc.showVisitors ?? DEFAULT_SITE.showVisitors, maxtapScreens: Boolean(doc.maxtapScreens) };
 }
 const todayKey = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 async function visitorCounts() {
@@ -722,7 +722,8 @@ app.put('/api/site', requireUser, requireAdmin, wrap(async (req, res) => {
       enabled: typeof x.enabled === 'boolean' ? x.enabled : bd.enabled,
     };
   });
-  const doc = { id: 'site', loader, badges, showVisitors: b.showVisitors !== undefined ? Boolean(b.showVisitors) : cur.showVisitors };
+  const doc = { id: 'site', loader, badges, showVisitors: b.showVisitors !== undefined ? Boolean(b.showVisitors) : cur.showVisitors,
+    maxtapScreens: b.maxtapScreens !== undefined ? Boolean(b.maxtapScreens) : cur.maxtapScreens };
   if (await store.get('settings', 'site')) await store.update('settings', 'site', () => doc); else await store.insert('settings', doc);
   res.json(await loadSite());
 }));

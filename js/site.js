@@ -7,7 +7,7 @@
   var isLogin = page === 'login.html';
   var fmt = function (n) { return Number(n || 0).toLocaleString('en-IN'); };
 
-  function cache(site) { try { localStorage.setItem('mmx-site', JSON.stringify({ loader: site.loader, badges: site.badges, social: site.social, showVisitors: site.showVisitors })); } catch (e) { /* storage unavailable */ } }
+  function cache(site) { try { localStorage.setItem('mmx-site', JSON.stringify({ loader: site.loader, badges: site.badges, social: site.social, showVisitors: site.showVisitors, maxtapScreens: site.maxtapScreens })); } catch (e) { /* storage unavailable */ } }
   function cached() { try { return JSON.parse(localStorage.getItem('mmx-site') || 'null'); } catch (e) { return null; } }
 
   /* ---------- brand badges ---------- */
@@ -114,7 +114,12 @@
   var c = cached();
   if (c) { placeBadges(c.badges); applySocial(c.social); }
 
+  /* MaxTap app screenshots: hidden unless switched on in the portal (Site settings) */
+  function mtShots(on) { document.documentElement.classList.toggle('mt-shots-on', Boolean(on)); }
+  var mtCached = cached();
+  if (mtCached) mtShots(mtCached.maxtapScreens);
   fetch('/api/site', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (site) {
+    if (site) mtShots(site.maxtapScreens);
     if (!site) return;
     cache(site);
     placeBadges(site.badges);

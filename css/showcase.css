@@ -92,3 +92,7 @@
   .steps4 { grid-template-columns: 1fr; }
 }
 @media print { .sc-lb { display: none; } }
+
+/* app screenshots are shown only when switched on in the portal (Site settings → MaxTap page) */
+html:not(.mt-shots-on) [data-mt-shot] { display: none !important; }
+html:not(.mt-shots-on) .page-hero-inner:has(.mt-hero-phone) { grid-template-columns: 1fr; }
