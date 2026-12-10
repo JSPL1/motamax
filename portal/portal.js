@@ -147,7 +147,7 @@
   });
   $('#burger').addEventListener('click', () => $('#side').classList.toggle('open'));
   $('#nav').addEventListener('click', () => $('#side').classList.remove('open'));
-  $('#newEnquiry').addEventListener('click', () => (isField() || /^#\/(complaints?|cdash|reports|csettings)/.test(location.hash) ? window.MMXC.newComplaint() : newEnquiryModal()));
+  $('#newEnquiry').addEventListener('click', () => (onAccount() ? $('#addUser')?.click() : isField() || /^#\/(complaints?|cdash|reports|csettings)/.test(location.hash) ? window.MMXC.newComplaint() : newEnquiryModal()));
 
   /* ---------------- router ---------------- */
   const view = $('#view');
@@ -185,7 +185,7 @@
         case 'media': return isAdmin() ? await viewMedia() : (location.hash = '#/dashboard');
         case 'site': return isAdmin() ? await viewSite() : (location.hash = '#/dashboard');
         case 'social': return isSuper() ? await viewSocial() : (location.hash = '#/dashboard');
-        case 'account': return viewAccount();
+        case 'account': return await viewAccount();
         case 'complaints': case 'complaint': case 'cdash': case 'reports': case 'csettings': return await window.MMXC.route(name, arg);
         default: location.hash = '#/dashboard';
       }
@@ -601,10 +601,11 @@
 
   /* ---------------- team, clients & engineers (admin) ---------------- */
   const USER_TABS = [['staff', 'Staff', (u) => ['admin', 'telecaller'].includes(u.role)], ['engineer', 'Field engineers', (u) => u.role === 'engineer'], ['client', 'Clients', (u) => u.role === 'client'], ['all', 'All', () => true]];
-  async function viewUsers(defTab = 'staff') {
-    const base = defTab === 'client' ? '#/clients' : '#/users';
+  async function viewUsers(defTab = 'staff', opts = {}) {
+    const base = opts.base || (defTab === 'client' ? '#/clients' : '#/users');
     const tab = new URLSearchParams(location.hash.split('?')[1] || '').get('tab') || defTab;
-    setTitle(defTab === 'client' ? 'Clients & engineers' : 'Team');
+    const host = opts.host || view;
+    if (!opts.host) setTitle(defTab === 'client' ? 'Clients & engineers' : 'Team');
     const [{ users }, stats, cmeta] = await Promise.all([api('/users'), api('/stats'), api('/complaints/meta').catch(() => ({ categories: [], contracts: [] }))]);
     USERS = users;
     const openOf = (id) => stats.byUser.find((u) => u.id === id)?.open || 0;
@@ -615,16 +616,23 @@
     const active = list.filter((u) => u.active).length;
     const label = tab === 'client' ? 'Clients' : tab === 'engineer' ? 'Field engineers' : tab === 'staff' ? 'Staff' : 'Users';
     const clientsOf = (id, k) => users.filter((c) => c.role === 'client' && (c[k] || []).includes(id)).length;
+    const roleCount = (r, on) => users.filter((u) => u.role === r && (on === undefined || u.active === on)).length;
     const detail = (u) => u.role === 'client' ? [u.fixedEngineerIds.length ? 'L1: ' + u.fixedEngineerIds.map(nameOf).filter(Boolean).join(', ') : 'No L1 engineer',
       (u.level2EngineerIds || []).length ? 'L2: ' + u.level2EngineerIds.map(nameOf).filter(Boolean).join(', ') : '', u.contract, u.city].filter(Boolean).join(' · ')
       : u.role === 'engineer' ? [u.employeeCode, u.area, clientsOf(u.id, 'fixedEngineerIds') ? `L1 for ${clientsOf(u.id, 'fixedEngineerIds')} client(s)` : '',
         clientsOf(u.id, 'level2EngineerIds') ? `L2 for ${clientsOf(u.id, 'level2EngineerIds')} client(s)` : '', u.skills.slice(0, 2).join(', ')].filter(Boolean).join(' · ') : `${openOf(u.id)} open enquiries`;
-    view.innerHTML = `
+    host.innerHTML = (opts.host ? `
+      <div class="p-kpis" style="grid-template-columns:repeat(4,1fr)">
+        <div class="p-kpi" style="--kc:#8E5CF5;--i:0"><small>Admins</small><b>${roleCount('admin')}</b><i></i></div>
+        <div class="p-kpi" style="--kc:#1A9BD7;--i:1"><small>Tele-callers</small><b>${roleCount('telecaller')}</b><i></i></div>
+        <div class="p-kpi" style="--kc:#FF9F0A;--i:2"><small>Field engineers</small><b>${roleCount('engineer')}</b><i></i></div>
+        <div class="p-kpi" style="--kc:#22B45A;--i:3"><small>Clients</small><b>${roleCount('client')}</b><i></i></div>
+      </div>` : `
       <div class="p-kpis" style="grid-template-columns:repeat(3,1fr)">
         <div class="p-kpi" style="--kc:#1A9BD7;--i:0"><small>${label}</small><b>${list.length}</b><i></i></div>
         <div class="p-kpi" style="--kc:#22B45A;--i:1"><small>Active</small><b>${active}</b><i></i></div>
         <div class="p-kpi" style="--kc:#E3342F;--i:2"><small>Suspended</small><b>${list.length - active}</b><i></i></div>
-      </div>
+      </div>`) + `
       <div class="p-card">
         <div class="c-tabs">${USER_TABS.map(([k, l, f]) => `<a href="${base}?tab=${k}" class="${k === tab ? 'on' : ''}">${l}<b>${users.filter(f).length}</b></a>`).join('')}</div>
         <div class="p-card-head"><input type="search" id="uq" placeholder="Search name, company, phone, email…" style="max-width:320px">
@@ -1373,22 +1381,40 @@
   }
 
   /* ---------------- account ---------------- */
-  function viewAccount() {
+  async function viewAccount() {
     setTitle('My account');
-    view.innerHTML = `<div class="p-card" style="max-width:560px">
-      <div class="p-owner"><span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${esc([ME.username && '@' + ME.username, ME.email].filter(Boolean).join(' · '))} · ${roleLabel(ME)}</small></div></div>
-      ${isField() ? `<div class="p-kvs" style="margin-top:16px">${[['Company', ME.company], ['Phone', [ME.phone, ME.altPhone].filter(Boolean).join(' / ')], ['Address', [ME.address, ME.city, ME.state, ME.pincode].filter(Boolean).join(', ')], ['Employee code', ME.employeeCode], ['Area', ME.area], ['Contract', [ME.contract, ME.contractTo && 'till ' + fmtDate(ME.contractTo, false)].filter(Boolean).join(' · ')]].filter(([, v]) => v).map(([k, v]) => `<div class="p-kv"><small>${k}</small><b>${esc(v)}</b></div>`).join('')}</div><p class="p-hint">To change these details, contact Motamax service desk.</p>` : ''}
-      <h3 style="margin-top:22px">Change password</h3>
-      <form id="pwForm" class="p-form"><label class="p-block">Current password<input name="current" type="password" autocomplete="current-password" required></label>
-      <label class="p-block">New password (min 8 characters)<input name="next" type="password" autocomplete="new-password" minlength="8" required></label>
-      <button class="p-btn p-btn-primary" type="submit">Update password</button></form></div>`;
-    $('#pwForm').addEventListener('submit', async (ev) => { ev.preventDefault(); try { await api('/auth/password', { method: 'POST', body: Object.fromEntries(new FormData(ev.target)) }); ev.target.reset(); toast('Password updated'); } catch (err) { toast(err.message, 'err'); } });
+    const kv = (rows) => `<div class="p-kvs">${rows.filter(([, v]) => v).map(([k, v]) => `<div class="p-kv"><small>${k}</small><b>${esc(v)}</b></div>`).join('')}</div>`;
+    const loginAs = isField() ? 'Email or mobile number' : [ME.username, ME.email].filter(Boolean).join(' or ');
+    view.innerHTML = `<div class="p-acct-top">
+      <div class="p-card">
+        <div class="p-owner"><span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${ME.superAdmin ? 'Super admin' : roleLabel(ME)}${isClient() && ME.company ? ' · ' + esc(ME.company) : ''}</small></div></div>
+        <h3 style="margin-top:18px">My details</h3>
+        ${kv([['Logs in with', loginAs], ['Username', isField() ? '' : ME.username], ['Email', ME.email], ['Phone', [ME.phone, ME.altPhone].filter(Boolean).join(' / ')],
+          ['Company', ME.company], ['Designation', ME.designation], ['Employee code', ME.employeeCode], ['Service area', ME.area],
+          ['Address', [ME.address, ME.city, ME.state, ME.pincode].filter(Boolean).join(', ')], ['Contract', ME.contract && [ME.contract, ME.contractTo && 'till ' + fmtDate(ME.contractTo, false)].filter(Boolean).join(' ')],
+          ['Last login', ME.lastLoginAt ? fmtDate(ME.lastLoginAt) : '']])}
+        ${isAdmin() ? '' : '<p class="p-hint" style="margin-top:12px">To change these details, ask your administrator.</p>'}
+      </div>
+      <div class="p-card">
+        <h3>Change password</h3>
+        <form id="pwForm" class="p-form"><label class="p-block">Current password<input name="current" type="password" autocomplete="current-password" required></label>
+        <label class="p-block">New password (min 8 characters)<input name="next" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button class="p-btn p-btn-primary" type="submit">Update password</button></form>
+        <p class="p-hint" style="margin-top:12px">Forgot it? Log out and use <b>Forgot password</b> on the login page to get a reset link by email.</p>
+      </div></div>
+      ${isAdmin() ? `<h2 class="p-acct-h">All logins <small class="p-muted">staff, field engineers and clients</small></h2><div id="acctUsers"><div class="p-spin center"></div></div>` : ''}`;
+    $('#pwForm').addEventListener('submit', async (ev) => { ev.preventDefault(); try { await api('/auth/password', { method: 'POST', body: Object.fromEntries(new FormData(ev.target)) }); ev.target.reset(); toast('Password updated'); } catch (e) { toast(e.message, 'err'); } });
+    if (isAdmin()) await viewUsers('all', { host: $('#acctUsers'), base: '#/account' });
   }
 
   /* ---------------- shared with complaints.js ---------------- */
+  const onAccount = () => /^#\/(account|start)\b/.test(location.hash);
   function topButton() {
     const svc = isField() || /^#\/(complaints?|cdash|reports|csettings|clients)/.test(location.hash);
-    $('#newEnquiry span').textContent = svc ? 'Register complaint' : 'New enquiry';
+    const b = $('#newEnquiry');
+    b.hidden = onAccount() && (!isAdmin() || /^#\/start/.test(location.hash));
+    $('span', b).textContent = onAccount() ? 'Create login' : svc ? 'Register complaint' : 'New enquiry';
+    $('use', b).setAttribute('href', onAccount() ? '#p-users' : '#p-plus');
   }
   window.MMXP = {
     $, $$, esc, icon, toast, openModal, closeModal, fmtDate, ago, initials, api, setTitle, chartDefaults, charts, route,

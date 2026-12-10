@@ -588,3 +588,8 @@ a.p-kpi:hover { transform: translateY(-2px); }
 .p-start-card em { font-style: normal; font-weight: 700; color: var(--kc); font-size: 14px; }
 .p-start-card i { font-style: normal; font-weight: 700; margin-top: auto; color: var(--kc); }
 @media (max-width: 720px) { .p-start-grid { grid-template-columns: 1fr; } }
+.p-acct-top { display: grid; grid-template-columns: 1.3fr 1fr; gap: 18px; align-items: start; }
+.p-acct-top .p-kvs { margin-top: 10px; }
+.p-acct-h { display: flex; align-items: baseline; gap: 10px; margin: 28px 0 14px; font-size: 20px; }
+.p-acct-h small { font-size: 13px; font-weight: 600; }
+@media (max-width: 900px) { .p-acct-top { grid-template-columns: 1fr; } }
