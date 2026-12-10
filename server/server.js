@@ -156,6 +156,10 @@ const cleanMultiline = (v, max = 4000) => String(v ?? '').replace(/[\u0000-\u000
 const isEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e);
 const cleanUsername = (v) => String(v ?? '').trim().toLowerCase();
 const isUsername = (v) => /^[a-z0-9][a-z0-9._-]{2,31}$/.test(v);
+// last 10 digits of an Indian mobile number (+91 / 0 / spaces dropped), or '' if it is not one
+const phone10 = (v) => { const d = String(v ?? '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; };
+// what a typed login id is matched against: a mobile number typed with +91 or spaces becomes its 10 digits
+const loginKey = (v) => { const s = clean(v, 160).toLowerCase(); return /^[+\d\s()-]{10,}$/.test(s) ? phone10(s) : s; };
 const now = () => new Date().toISOString();
 
 /* ---------------- public: enquiries ---------------- */
@@ -216,7 +220,7 @@ async function logEmail(id, entry) {
 
 /* ---------------- auth ---------------- */
 app.post('/api/auth/login', limiter(10, 5 * 60 * 1000), wrap(async (req, res) => {
-  const login = clean(req.body?.login ?? req.body?.email, 160).toLowerCase();
+  const login = loginKey(req.body?.login ?? req.body?.email);
   const password = String(req.body?.password || '');
   const users = await store.all('users');
   const u = login && users.find((x) => x.email === login || x.username === login);
@@ -258,7 +262,7 @@ async function sendResetLink(target, actorName) {
   catch (e) { console.warn('[mail] reset email failed:', e.message); return { sent: false, link }; }
 }
 app.post('/api/auth/forgot', limiter(5, 15 * 60 * 1000), wrap(async (req, res) => {
-  const login = clean(req.body?.login, 160).toLowerCase();
+  const login = loginKey(req.body?.login);
   const u = login && (await store.all('users')).find((x) => x.email === login || x.username === login);
   if (u && u.active && u.email) await sendResetLink(u);
   // same answer either way, so the form does not reveal which accounts exist
@@ -490,7 +494,14 @@ async function releaseOpenEnquiries(userDoc, actor, reason) {
 app.post('/api/users', requireUser, requireAdmin, wrap(async (req, res) => {
   const b = req.body || {};
   const email = clean(b.email, 160).toLowerCase();
-  const username = cleanUsername(b.username);
+  let username = cleanUsername(b.username);
+  const field = FIELD_ROLES.includes(b.role);
+  if (field) {
+    // clients and field engineers log in with their email or mobile number
+    if (!email) throw fail(400, 'Email is required.');
+    username = phone10(b.phone);
+    if (!username) throw fail(400, 'Enter a 10-digit mobile number.');
+  }
   if (!clean(b.name)) throw fail(400, 'Name is required.');
   if (!username && !email) throw fail(400, 'Give the user a username or an email to log in with.');
   if (username && !isUsername(username)) throw fail(400, 'Username: 3-32 characters, letters, numbers, dot, dash or underscore.');
@@ -498,7 +509,7 @@ app.post('/api/users', requireUser, requireAdmin, wrap(async (req, res) => {
   if (String(b.password || '').length < 8) throw fail(400, 'Password must be at least 8 characters.');
   if (b.role === 'admin' && !req.user.superAdmin) throw fail(403, 'Only the super admin can create admin accounts.');
   const all = await store.all('users');
-  if (username && all.some((u) => u.username === username || u.email === username)) throw fail(409, 'This username is already taken.');
+  if (username && all.some((u) => u.username === username || u.email === username)) throw fail(409, field ? 'A login with this mobile number already exists.' : 'This username is already taken.');
   if (email && all.some((u) => u.email === email || u.username === email)) throw fail(409, 'A user with this email already exists.');
   const role = ROLES.includes(b.role) ? b.role : 'telecaller';
   if (role === 'client' && !clean(b.company)) throw fail(400, 'Company name is required for a client.');
@@ -522,10 +533,18 @@ app.patch('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => 
   }
   const prof = await profileFrom(b);
   const lc = (v) => clean(v, 160).toLowerCase();
+  const newRole = ROLES.includes(b.role) && !target.superAdmin ? b.role : target.role;
+  const fieldUser = FIELD_ROLES.includes(newRole);
+  if (fieldUser) {
+    // clients and field engineers log in with their email or mobile number
+    if (!(b.email !== undefined ? lc(b.email) : target.email)) throw fail(400, 'Email is required.');
+    b.username = phone10(b.phone !== undefined ? b.phone : target.phone);
+    if (!b.username) throw fail(400, 'Enter a 10-digit mobile number.');
+  }
   if (b.email && !isEmail(lc(b.email))) throw fail(400, 'Please enter a valid email address.');
   if (b.username && !isUsername(cleanUsername(b.username))) throw fail(400, 'Username: 3-32 characters, letters, numbers, dot, dash or underscore.');
   const others = (await store.all('users')).filter((u) => u.id !== req.params.id);
-  if (b.username && others.some((u) => u.username === cleanUsername(b.username) || u.email === cleanUsername(b.username))) throw fail(409, 'This username is already taken.');
+  if (b.username && others.some((u) => u.username === cleanUsername(b.username) || u.email === cleanUsername(b.username))) throw fail(409, fieldUser ? 'A login with this mobile number already exists.' : 'This username is already taken.');
   if (b.email && others.some((u) => u.email === lc(b.email) || u.username === lc(b.email))) throw fail(409, 'A user with this email already exists.');
   const doc = await store.update('users', req.params.id, (u) => {
     if (b.name) u.name = clean(b.name, 120);

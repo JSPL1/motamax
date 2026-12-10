@@ -558,3 +558,7 @@ a.p-kpi:hover { transform: translateY(-2px); }
 .p-team td small { line-height: 1.35; }
 .p-form-row label.p-check { flex-direction: row; align-items: center; margin-bottom: 10px; }
 #cs-types .p-table td:first-child { width: 48%; }
+.p-login-note { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--text-2); }
+.p-login-note b { font-weight: 600; }
+.p-login-note span { padding: 9px 12px; border-radius: 10px; border: 1px dashed var(--line, rgba(255,255,255,.18)); color: var(--text-1, inherit); font-size: 14px; line-height: 1.35; }
+.p-login-note small { color: var(--text-3); font-size: 12px; }

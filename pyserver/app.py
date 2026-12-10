@@ -93,6 +93,18 @@ def is_username(v):
     return bool(re.match(r'^[a-z0-9][a-z0-9._-]{2,31}$', v or ''))
 
 
+def phone10(v):
+    """Last 10 digits of an Indian mobile number (+91 / 0 / spaces dropped), or '' if it is not one."""
+    d = re.sub(r'\D', '', str(v or ''))
+    return d[-10:] if len(d) >= 10 else ''
+
+
+def login_key(v):
+    """What a typed login id is matched against: a mobile number typed with +91 or spaces becomes its 10 digits."""
+    v = clean(v, 160).lower()
+    return phone10(v) if re.fullmatch(r'[+\d\s()-]{10,}', v or '') else v
+
+
 def body():
     return request.get_json(silent=True) or {}
 
@@ -419,7 +431,7 @@ def public_enquiry():
 def login():
     rate_limit('login', 10, 300)
     b = body()
-    login_id = clean(b.get('login', b.get('email')), 160).lower()
+    login_id = login_key(b.get('login', b.get('email')))
     users = store.all('users')
     u = next((x for x in users if login_id and (x.get('email') == login_id or x.get('username') == login_id)), None)
     if not u or not sec.verify_password(str(b.get('password') or ''), u.get('passHash')):
@@ -490,7 +502,7 @@ def send_reset_link(target, actor_name=None):
 @app.post('/api/auth/forgot')
 def forgot_password():
     rate_limit('forgot', 5, 900)
-    login_id = clean(body().get('login'), 160).lower()
+    login_id = login_key(body().get('login'))
     u = next((x for x in store.all('users') if login_id and (x.get('email') == login_id or x.get('username') == login_id)), None)
     if u and u.get('active') and u.get('email'):
         send_reset_link(u)
@@ -858,6 +870,14 @@ def create_user():
     b = body()
     email = clean(b.get('email'), 160).lower()
     username = clean_username(b.get('username'))
+    field = b.get('role') in FIELD_ROLES
+    if field:
+        # clients and field engineers log in with their email or mobile number
+        if not email:
+            raise ApiError(400, 'Email is required.')
+        username = phone10(b.get('phone'))
+        if not username:
+            raise ApiError(400, 'Enter a 10-digit mobile number.')
     if not clean(b.get('name')):
         raise ApiError(400, 'Name is required.')
     if not username and not email:
@@ -872,7 +892,7 @@ def create_user():
         raise ApiError(403, 'Only the super admin can create admin accounts.')
     allu = store.all('users')
     if username and any(x.get('username') == username or x.get('email') == username for x in allu):
-        raise ApiError(409, 'This username is already taken.')
+        raise ApiError(409, 'A login with this mobile number already exists.' if field else 'This username is already taken.')
     if email and any(x.get('email') == email or x.get('username') == email for x in allu):
         raise ApiError(409, 'A user with this email already exists.')
     role = b.get('role') if b.get('role') in ROLES else 'telecaller'
@@ -911,13 +931,22 @@ def update_user(uid):
             raise ApiError(400, 'Only admins can be made super admin.')
     prof = profile_from(b)
     lc = lambda v: clean(v, 160).lower()  # noqa: E731
+    new_role = b.get('role') if b.get('role') in ROLES and not target.get('superAdmin') else target['role']
+    field_user = new_role in FIELD_ROLES
+    if field_user:
+        # clients and field engineers log in with their email or mobile number
+        if not (lc(b['email']) if 'email' in b else target.get('email')):
+            raise ApiError(400, 'Email is required.')
+        b['username'] = phone10(b['phone'] if 'phone' in b else target.get('phone'))
+        if not b['username']:
+            raise ApiError(400, 'Enter a 10-digit mobile number.')
     if b.get('email') and not is_email(lc(b['email'])):
         raise ApiError(400, 'Please enter a valid email address.')
     if b.get('username') and not is_username(clean_username(b['username'])):
         raise ApiError(400, 'Username: 3-32 characters, letters, numbers, dot, dash or underscore.')
     others = [x for x in store.all('users') if x['id'] != uid]
     if b.get('username') and any(x.get('username') == clean_username(b['username']) or x.get('email') == clean_username(b['username']) for x in others):
-        raise ApiError(409, 'This username is already taken.')
+        raise ApiError(409, 'A login with this mobile number already exists.' if field_user else 'This username is already taken.')
     if b.get('email') and any(x.get('email') == lc(b['email']) or x.get('username') == lc(b['email']) for x in others):
         raise ApiError(409, 'A user with this email already exists.')
 

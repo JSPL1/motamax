@@ -441,13 +441,14 @@
     const form = (u = {}) => {
       const role = u.role || (tab === 'client' ? 'client' : tab === 'engineer' ? 'engineer' : 'telecaller');
       return `<h2>${u.id ? 'Edit ' + esc(u.company || u.name) : 'Create login'}</h2>
-      <p class="p-muted">Users log in with their username or email.</p>
+      <p class="p-muted"><span data-for="client engineer">They log in with their email or mobile number.</span><span data-for="staff">Staff log in with their username or email.</span></p>
       <form id="uForm" class="p-form c-form">
         <div class="p-form-row"><label>Role<select name="role" ${u.id === ME.id || u.superAdmin ? 'disabled' : ''}>${u.superAdmin ? '<option>Super admin</option>' : `<option value="client" ${role === 'client' ? 'selected' : ''}>Client (own complaints only)</option><option value="engineer" ${role === 'engineer' ? 'selected' : ''}>Field engineer (complaints only)</option><option value="telecaller" ${role === 'telecaller' ? 'selected' : ''}>Tele-caller (enquiries)</option>${isSuper() || role === 'admin' ? `<option value="admin" ${role === 'admin' ? 'selected' : ''}>Admin</option>` : ''}`}</select></label>
           <label data-for="client">Company name*<input name="company" value="${esc(u.company || '')}" required></label></div>
-        <div class="p-form-row"><label><span data-for="client">Contact person*</span><span data-for="staff engineer">Full name*</span><input name="name" value="${esc(u.name || '')}" required></label>${inp('phone', 'Phone (mobile)*', u, 'type="tel" required')}</div>
-        <div class="p-form-row"><label>Email<input name="email" type="email" value="${esc(u.email || '')}" autocomplete="off"></label>
-          <label>Username<input name="username" value="${esc(u.username || '')}" autocomplete="off" placeholder="e.g. rashmi" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}"></label></div>
+        <div class="p-form-row"><label><span data-for="client">Contact person*</span><span data-for="staff engineer">Full name*</span><input name="name" value="${esc(u.name || '')}" required></label>${inp('phone', 'Phone (mobile)*', u, 'type="tel" required placeholder="10-digit mobile number"')}</div>
+        <div class="p-form-row"><label><span data-for="client engineer">Email*</span><span data-for="staff">Email</span><input name="email" type="email" value="${esc(u.email || '')}" autocomplete="off"></label>
+          <label data-for="staff">Username<input name="username" value="${esc(u.username || '')}" autocomplete="off" placeholder="e.g. rashmi" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}"></label>
+          <div class="p-login-note" data-for="client engineer"><b>Login</b><span>Email or mobile number<br><small>No separate username needed</small></span></div></div>
         <div class="p-form-row"><label>${u.id ? 'New password <small>(leave empty to keep)</small>' : 'Password <small>(min 8 characters)</small>'}<input name="password" type="password" autocomplete="new-password" minlength="8"></label>
           ${u.id ? '<span></span>' : '<label class="p-check" style="align-self:end"><input type="checkbox" name="sendLink"> No password: email them a link to set it</label>'}</div>
         <fieldset data-for="client engineer"><legend>Contact &amp; address</legend>
@@ -473,13 +474,14 @@
     };
     const showFor = () => {
       const f = $('#uForm'); const r = f.role.value === 'admin' || f.role.value === 'telecaller' || !['client', 'engineer'].includes(f.role.value) ? 'staff' : f.role.value;
-      $$('[data-for]', f).forEach((el) => {
+      $$('[data-for]', f.parentElement || f).forEach((el) => {
         const on = el.dataset.for.split(' ').includes(r);
         el.hidden = !on;
         $$('input, select, textarea', el).forEach((x) => { x.disabled = !on; });
         if (el.matches('input, select, textarea')) el.disabled = !on;
       });
       f.phone.required = r !== 'staff';
+      f.email.required = r !== 'staff';
     };
     const showLink = (u, r) => {
       if (r.sent) { toast(`Reset link emailed to ${r.to}`); return; }
