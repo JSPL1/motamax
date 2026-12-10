@@ -8,7 +8,8 @@
   const INTERESTS = [
     'IT infrastructure & networking', 'CCTV, security & access control', 'Telecom, OFC & FTTx', 'Electrical works (HT & LT)',
     'Automation (weighbridge, switch, BPA)', 'AI & video analytics', 'AV, conferencing & displays', 'Data centre',
-    'Solar & power backup', 'Walkie-talkie / critical comms', 'Construction site package', 'Other',
+    'Solar & power backup', 'Walkie-talkie / critical comms', 'Construction site package',
+    'Body-worn cameras', 'Smart home (Aroscai)', 'MaxTap attendance app', 'Other',
   ];
 
   // field keys: name, org, phone, email, city, interest, preferredTime, message
@@ -174,6 +175,9 @@
     e.preventDefault();
     if (inline && optionsHost) { const b = $(`.enq-option[data-type="${a.dataset.enquire}"]`, optionsHost); if (b) { b.click(); inline.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; } }
     openModal(a.dataset.enquire);
+    // data-interest="…" pre-selects the area of interest (only if that option exists)
+    const sel = a.dataset.interest && $('select[name="interest"]', modal);
+    if (sel && Array.from(sel.options).some((o) => o.value === a.dataset.interest)) sel.value = a.dataset.interest;
   });
   // hide the floating button on the contact page where the form is already visible
   if (inline) fab.classList.add('on-contact');

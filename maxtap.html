@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MaxTap Attendance App | Motamax India</title>
+  <meta name="description" content="MaxTap by Motamax India — selfie and GPS attendance with geofenced work sites, live team map, leave, holidays, field visits, messages and Excel reports on Android, iPhone and the web.">
+  <meta name="theme-color" content="#23246E">
+  <meta property="og:title" content="Motamax India Private Limited">
+  <meta property="og:description" content="End-to-end Solution Architecture, Automation and Infrastructure Development — from requirement analysis to operational maintenance.">
+  <meta property="og:image" content="assets/motamax-logo.png">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/icon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/loader.css?v=045485">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css?v=045485">
+  <link rel="stylesheet" href="css/motion.css?v=045485">
+  <link rel="stylesheet" href="css/pages.css?v=045485">
+  <link rel="stylesheet" href="css/enquiry.css?v=e5b2c7">
+  <script>try{var t=localStorage.getItem('mmx-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <link rel="stylesheet" href="css/site.css?v=n7s3m1">
+  <link rel="stylesheet" href="css/showcase.css?v=n7s3m1">
+</head>
+<body data-page="maxtap">
+<script src="js/loader.js?v=045485"></script>
+
+<!-- SVG icon sprite -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/><rect x="10" y="10" width="4" height="4"/></symbol>
+    <symbol id="i-build" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 21h20M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6M9 11h.01M15 11h.01"/></symbol>
+    <symbol id="i-cam" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l13-3 2 6-13 3z"/><path d="M18 10l3 1M8 13l1 5M5 21h8"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-net" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M12 11.5L6.5 17M12 11.5l5.5 5.5"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 01-2.2 2 19.8 19.8 0 01-8.6-3.1 19.5 19.5 0 01-6-6A19.8 19.8 0 012.1 4.2 2 2 0 014.1 2h3a2 2 0 012 1.7c.1.9.4 1.8.7 2.7a2 2 0 01-.5 2.1L8 9.8a16 16 0 006 6l1.3-1.3a2 2 0 012.1-.4c.9.3 1.8.6 2.7.7a2 2 0 011.7 2z"/></symbol>
+    <symbol id="i-radio" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="8" width="12" height="14" rx="2"/><path d="M9 8V2M10 13h4M10 17h4"/></symbol>
+    <symbol id="i-display" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></symbol>
+    <symbol id="i-scale" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 17h22M3 17V9h10v8M13 12h5l3 5"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/></symbol>
+    <symbol id="i-flow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a3 3 0 013 3V14"/></symbol>
+    <symbol id="i-ai" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></symbol>
+    <symbol id="i-class" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/></symbol>
+    <symbol id="i-cable" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9a2 2 0 012-2h2v4H6a2 2 0 01-2-2zM16 15h2a2 2 0 010 4h-2zM8 9h3a3 3 0 013 3v2a3 3 0 003 3"/><path d="M2 9h2M20 17h2"/></symbol>
+    <symbol id="i-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22V6a3 3 0 013-3h7"/><path d="M14 3h6l-1 4h-4z"/><path d="M3 22h6"/></symbol>
+    <symbol id="i-battery" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2M10 9l-2 3h4l-2 3"/></symbol>
+    <symbol id="i-tools" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></symbol>
+    <symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+    <symbol id="i-speaker" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4zM15.5 8.5a5 5 0 010 7M19 5a10 10 0 010 14"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l6-3v10l-6-3"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 00-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 00-7.8 7.8L12 21.2l8.8-8.8a5.5 5.5 0 000-7.8z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-leaf" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 014 13c0-6 7-10 16-10 0 9-4 16-10 16"/><path d="M4 21c4-6 8-9 12-11"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M1 21v-1a6 6 0 016-6h4a6 6 0 016 6v1M17 4a4 4 0 010 8M23 21v-1a6 6 0 00-4-5.7"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 6l-10 7L2 6"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 010 20M12 2a15 15 0 000 20"/></symbol>
+    <symbol id="i-whatsapp" viewBox="0 0 24 24" fill="currentColor"><path d="M17.5 14.4c-.3-.1-1.8-.9-2-1-.3-.1-.5-.1-.7.1-.2.3-.8 1-.9 1.2-.2.2-.3.2-.6.1-.3-.1-1.3-.5-2.4-1.5-.9-.8-1.5-1.8-1.7-2.1-.2-.3 0-.5.1-.6l.4-.5c.2-.2.2-.3.3-.5.1-.2.1-.4 0-.5l-.9-2.2c-.2-.6-.5-.5-.7-.5h-.6c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.5s1.1 2.9 1.2 3.1c.1.2 2.1 3.2 5.1 4.5 2.5 1 3 .8 3.6.7.6-.1 1.8-.7 2-1.4.2-.7.2-1.3.2-1.4-.1-.1-.3-.2-.6-.3zM12 2a10 10 0 00-8.6 15.1L2 22l5-1.3A10 10 0 1012 2z"/></symbol>
+    <symbol id="i-fb" viewBox="0 0 24 24" fill="currentColor"><path d="M14 8h3V4h-3a4 4 0 00-4 4v2H8v4h2v8h4v-8h3l1-4h-4V8z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="currentColor"><path d="M17.8 3h3.3l-7.2 8.2L22.4 21h-6.6l-5.2-6.8L4.6 21H1.3l7.7-8.8L.9 3h6.8l4.7 6.2zm-1.2 16h1.8L6.5 4.9H4.5z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15l3 3 3-3"/></symbol>
+    <symbol id="i-award" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M8.2 13.2L7 22l5-3 5 3-1.2-8.8"/></symbol>
+    <symbol id="i-touch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11V5a2 2 0 014 0v6"/><path d="M13 10.5a2 2 0 014 0V12a2 2 0 014 0v3a7 7 0 01-7 7h-1.5a6 6 0 01-4.6-2.2L4.6 16.4a1.8 1.8 0 012.7-2.4L9 15.5"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10M10 20v-6h4v6"/></symbol>
+  </defs>
+</svg>
+
+<div class="ambient" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+<div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+
+<!-- ============ NAV ============ -->
+<div class="nav-wrap">
+  <nav class="nav glass" aria-label="Primary">
+    <a href="index.html" class="brand" aria-label="Motamax India home">
+      <span class="brand-logo"><img src="assets/motamax-logo.png" alt="Motamax India Private Limited"></span>
+    </a>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="about.html">About</a>
+      <a href="services.html">Services</a>
+      <a href="solutions.html">Solutions</a>
+      <a href="maxtap.html" class="active" aria-current="page">MaxTap</a>
+      <a href="industries.html">Industries</a>
+      <a href="stories.html">Success Stories</a>
+      <a href="clients.html">Clients</a>
+      <a href="work.html">Our Work</a>
+      <a href="contact.html">Contact</a>
+    </div>
+    <div class="nav-actions">
+      <button class="icon-btn" id="themeToggle" aria-label="Toggle dark mode"><svg><use href="#i-moon"/></svg></button>
+      <button class="icon-btn burger" id="burger" aria-label="Open menu" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
+    </div>
+  </nav>
+  <div class="mobile-menu glass" id="mobileMenu">
+    <a href="index.html">Home</a>
+    <a href="about.html">About</a>
+    <a href="services.html">Services</a>
+    <a href="solutions.html">Solutions</a>
+    <a href="maxtap.html" class="active" aria-current="page">MaxTap</a>
+    <a href="industries.html">Industries</a>
+    <a href="stories.html">Success Stories</a>
+    <a href="clients.html">Clients</a>
+    <a href="work.html">Our Work</a>
+    <a href="contact.html">Contact</a>
+  </div>
+</div>
+
+<main id="top">
+
+<!-- ============ PAGE HERO ============ -->
+<section class="page-hero">
+  <canvas class="hero-net" id="heroNet" aria-hidden="true"></canvas>
+  <div class="container page-hero-inner reveal">
+    <div>
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="index.html">Home</a><span>›</span><b>MaxTap</b></nav>
+      <span class="eyebrow">Our product · built by Motamax India</span>
+      <h1 class="page-title">MaxTap. <span class="grad-text">Attendance your team can't fake.</span></h1>
+      <p class="lead">MaxTap is Motamax India's own attendance and field-workforce app. Every punch carries a live selfie, the GPS position and the work site. Managers see the whole team on a live map and get every report in Excel, on Android, iPhone and the web.</p>
+      <div class="hero-ctas" style="margin-top:22px">
+        <a href="https://maxtap.motamaxindia.com/" class="btn btn-primary" target="_blank" rel="noopener">Open MaxTap</a>
+        <a href="contact.html" class="btn btn-glass" data-enquire="quote" data-interest="MaxTap attendance app">Request a demo</a>
+      </div>
+    </div>
+    <div class="mt-hero-phone"><button class="zoom" type="button" data-cap="MaxTap — admin home on a phone"><img src="assets/maxtap/m-dashboard.webp" width="780" height="1688" alt="MaxTap admin dashboard on a phone"></button></div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="container">
+    <div class="stats-row reveal">
+      <span><svg><use href="#i-phone"/></svg>Android app</span>
+      <span><svg><use href="#i-phone"/></svg>iPhone home-screen app</span>
+      <span><svg><use href="#i-globe"/></svg>Any web browser</span>
+      <span><svg><use href="#i-file"/></svg>Excel reports</span>
+      <span><svg><use href="#i-users"/></svg>Many companies, one platform</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FEATURES ============ -->
+<section id="features">
+  <div class="container">
+    <div class="section-head reveal">
+      <span class="eyebrow">What MaxTap does</span>
+      <h2 class="title">Everything from the punch to the payroll register</h2>
+      <p class="lead">Each part can be switched on per company, so you use only what you need.</p>
+    </div>
+    <div class="mt-grid">
+      <div class="card glass reveal"><div class="card-icon bg-navy"><svg><use href="#i-target"/></svg></div><h3>Selfie punch with location</h3><p>One tap to punch in or out.</p>
+        <ul class="check-list"><li>Selfie on every punch with a live-person check (blink and head turn)</li><li>GPS position and work-site (geofence) rules for punch in and punch out</li><li>Per-employee rules; field staff can punch anywhere</li><li>Offline punches saved on the phone and uploaded later (optional)</li></ul></div>
+      <div class="card glass reveal"><div class="card-icon bg-red"><svg><use href="#i-shield"/></svg></div><h3>Devices &amp; security</h3><p>Stops proxy and buddy punching.</p>
+        <ul class="check-list"><li>One registered phone per employee; admin can reset it</li><li>Fake-GPS / mock-location apps blocked</li><li>Limit on punch-out undos each month</li><li>Sign-in activity and every blocked attempt shown to admins</li></ul></div>
+      <div class="card glass reveal"><div class="card-icon bg-teal"><svg><use href="#i-pin"/></svg></div><h3>Live team &amp; field visits</h3><p>Know who is where, right now.</p>
+        <ul class="check-list"><li>Live map of working, completed and absent staff</li><li>Day path for each employee, map or satellite view</li><li>Field visits with photo, position and Google Maps link</li><li>Day board timeline of every punch, late mark and hour worked</li></ul></div>
+      <div class="card glass reveal"><div class="card-icon bg-orange"><svg><use href="#i-clock"/></svg></div><h3>Leave, holidays &amp; shifts</h3><p>Rules applied the same way for everyone.</p>
+        <ul class="check-list"><li>Leave requests with reporting-manager approval</li><li>Weekly-off leave credit and leave balances</li><li>Holiday calendar with Odisha regional and festival holidays</li><li>Strike days, missed-punch requests and marking past days</li></ul></div>
+      <div class="card glass reveal"><div class="card-icon bg-purple"><svg><use href="#i-users"/></svg></div><h3>People &amp; communication</h3><p>One place for the whole team.</p>
+        <ul class="check-list"><li>Employees, reporting managers and documents</li><li>Instant chat messages and push notices</li><li>Salary slips shared with each employee</li><li>Birthdays, anniversaries and Employee of the Month with a PDF certificate</li></ul></div>
+      <div class="card glass reveal"><div class="card-icon bg-green"><svg><use href="#i-chart"/></svg></div><h3>Reports in Excel</h3><p>Ready for HR and payroll.</p>
+        <ul class="check-list"><li>Attendance with muster roll</li><li>Employees, field visits and sign-ins</li><li>Leave register</li><li>Any date range, one employee or everyone</li></ul></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SCREENS ============ -->
+<section id="screens">
+  <div class="container">
+    <div class="section-head reveal">
+      <span class="eyebrow">See it in action</span>
+      <h2 class="title">The admin console</h2>
+      <p class="lead">Tap any screen to view it full size.</p>
+    </div>
+    <div class="shots">
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Dashboard — today's attendance at a glance"><img src="assets/maxtap/dashboard.webp" width="1440" height="900" loading="lazy" alt="MaxTap dashboard"></button></div><figcaption><b>Dashboard</b><span>Present, absent, late, on leave and working now, with the day board below.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Live Team — where everyone is"><img src="assets/maxtap/live-team.webp" width="1440" height="900" loading="lazy" alt="MaxTap live team map"></button></div><figcaption><b>Live Team</b><span>Everyone on one map, with locate, path and call buttons.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Attendance — day board and Excel export"><img src="assets/maxtap/attendance.webp" width="1440" height="900" loading="lazy" alt="MaxTap attendance day board"></button></div><figcaption><b>Attendance</b><span>Day board of punches against the shift, with filters, corrections and Excel export.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Field Visits — photo, position and map"><img src="assets/maxtap/field-visits.webp" width="1440" height="900" loading="lazy" alt="MaxTap field visits map"></button></div><figcaption><b>Field Visits</b><span>Every visit with its photo and position, on a map.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Employee Overview — one person's month"><img src="assets/maxtap/employee-timeline.webp" width="1440" height="900" loading="lazy" alt="MaxTap employee overview"></button></div><figcaption><b>Employee Overview</b><span>One person's month: calendar, earned leave, device and today's movement.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Employees — the team, shifts and sites"><img src="assets/maxtap/employees.webp" width="1440" height="900" loading="lazy" alt="MaxTap employees list"></button></div><figcaption><b>Employees</b><span>Shifts, work sites, devices, birthdays and anniversaries.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Work Sites — geofence rules"><img src="assets/maxtap/work-sites.webp" width="1440" height="900" loading="lazy" alt="MaxTap work sites and geofence rules"></button></div><figcaption><b>Work Sites</b><span>Geofence rules for where each person may punch in and out.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Devices &amp; Security — one phone per person"><img src="assets/maxtap/devices.webp" width="1440" height="900" loading="lazy" alt="MaxTap devices and security"></button></div><figcaption><b>Devices &amp; Security</b><span>Registered phones, blocked attempts and app versions.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Reporting Managers — who approves whom"><img src="assets/maxtap/reporting.webp" width="1440" height="900" loading="lazy" alt="MaxTap reporting managers"></button></div><figcaption><b>Reporting Managers</b><span>Who reports to whom, so requests go to the right person.</span></figcaption></figure>
+      <figure class="shot reveal"><div class="frame"><div class="bar"><i></i><i></i><i></i></div><button class="zoom" type="button" data-cap="Holidays — regional and festival calendar"><img src="assets/maxtap/holidays.webp" width="1440" height="900" loading="lazy" alt="MaxTap holiday calendar"></button></div><figcaption><b>Holidays</b><span>Pick the year's holidays; staff get a reminder the day before.</span></figcaption></figure>
+    </div>
+
+    <div class="section-head reveal" style="margin-top:72px">
+      <span class="eyebrow">On the phone</span>
+      <h2 class="title">Made for phones first</h2>
+    </div>
+    <div class="phones">
+      <figure class="phone reveal"><button class="zoom" type="button" data-cap="Sign in and download the Android app"><img src="assets/maxtap/m-login.webp" width="780" height="1688" loading="lazy" alt="MaxTap sign-in screen"></button><figcaption>Sign in<span>Login ID or mobile number, with the Android app download.</span></figcaption></figure>
+      <figure class="phone reveal"><button class="zoom" type="button" data-cap="Home on the phone"><img src="assets/maxtap/m-dashboard.webp" width="780" height="1688" loading="lazy" alt="MaxTap home on a phone"></button><figcaption>Home<span>Today's numbers and the day board.</span></figcaption></figure>
+      <figure class="phone reveal"><button class="zoom" type="button" data-cap="Live team on the phone"><img src="assets/maxtap/m-team.webp" width="780" height="1688" loading="lazy" alt="MaxTap live team on a phone"></button><figcaption>Live team<span>Who is working and where.</span></figcaption></figure>
+      <figure class="phone reveal"><button class="zoom" type="button" data-cap="Attendance on the phone"><img src="assets/maxtap/m-attendance.webp" width="780" height="1688" loading="lazy" alt="MaxTap attendance on a phone"></button><figcaption>Attendance<span>Filters, corrections and export.</span></figcaption></figure>
+    </div>
+    <p class="demo-note">Screens show MaxTap with sample demo data.</p>
+  </div>
+</section>
+
+<!-- ============ HOW IT WORKS ============ -->
+<section id="how">
+  <div class="container">
+    <div class="section-head reveal">
+      <span class="eyebrow">Getting started</span>
+      <h2 class="title">Live in a day</h2>
+    </div>
+    <div class="steps4">
+      <div class="card glass reveal"><h3>Set up the company</h3><p>Add work sites, shifts, holidays and leave rules.</p></div>
+      <div class="card glass reveal"><h3>Add the team</h3><p>Each employee gets a login ID and installs the app on their phone.</p></div>
+      <div class="card glass reveal"><h3>Punch with a selfie</h3><p>Staff punch in and out; MaxTap checks the face, position and device.</p></div>
+      <div class="card glass reveal"><h3>Watch and export</h3><p>Managers follow the team live and download Excel reports for payroll.</p></div>
+    </div>
+    <div class="hero-ctas reveal" style="justify-content:center;margin-top:28px">
+      <a href="contact.html" class="btn btn-primary" data-enquire="quote" data-interest="MaxTap attendance app">Request a MaxTap demo</a>
+      <a href="https://maxtap.motamaxindia.com/" class="btn btn-glass" target="_blank" rel="noopener">Sign in to MaxTap</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CTA ============ -->
+<div class="container reveal">
+  <div class="cta-band glass">
+    <h2>Give us a chance to serve you —<br>never get a chance to think for the alternative.</h2>
+    <p>Tell us about your site, plant or project. Our team will get back with a solution approach and the right next step.</p>
+    <div class="hero-ctas" style="justify-content:center;margin-top:0;position:relative">
+      <a href="contact.html" class="btn btn-white">Start a conversation</a>
+      <a href="assets/Motamax-Company-Profile.pdf" class="btn btn-glass" download><svg width="18" height="18"><use href="#i-file"/></svg>Company profile (PDF)</a>
+    </div>
+  </div>
+</div>
+
+<!-- ============ PAGER ============ -->
+<div class="container pager reveal">
+  <a class="pager-link glass" href="solutions.html"><small>← Previous</small><b>Solutions</b></a>
+  <a class="pager-link next glass" href="industries.html"><small>Next →</small><b>Industries</b></a>
+</div>
+
+</main>
+
+<!-- ============ FOOTER ============ -->
+<footer>
+  <div class="container">
+    <div class="footer-inner glass">
+      <div>
+        <span class="brand-logo" style="display:inline-flex"><img src="assets/motamax-logo.png" alt="Motamax India Private Limited"></span>
+        <p style="color:var(--text-2);font-size:14.5px;margin:16px 0 0;max-width:340px">End‑to‑end Solution Architecture, Automation and Infrastructure Development for industry, mining, construction and Government.</p>
+        <div class="socials">
+          <a href="https://www.facebook.com/" target="_blank" rel="noopener" aria-label="Facebook — Motamax India"><svg><use href="#i-fb"/></svg></a>
+          <a href="https://x.com/Motamax_bbsr" target="_blank" rel="noopener" aria-label="X — @Motamax_bbsr"><svg><use href="#i-x"/></svg></a>
+          <a href="https://wa.me/919938041356" target="_blank" rel="noopener" aria-label="WhatsApp"><svg><use href="#i-whatsapp"/></svg></a>
+        </div>
+      </div>
+      <div><h5>Company</h5><ul><li><a href="about.html">About us</a></li><li><a href="about.html#process">How we deliver</a></li><li><a href="about.html#credentials">Credentials</a></li><li><a href="clients.html">Clients</a></li></ul></div>
+      <div><h5>Explore</h5><ul><li><a href="services.html">Services</a></li><li><a href="solutions.html">Solutions</a></li><li><a href="maxtap.html" class="active" aria-current="page">MaxTap</a></li><li><a href="industries.html">Industries</a></li><li><a href="stories.html">Success stories</a></li><li><a href="work.html">Our work</a></li></ul></div>
+      <div><h5>Reach us</h5><ul><li><a href="tel:+919938041356">+91 99380 41356</a></li><li><a href="mailto:info@motamaxindia.com">info@motamaxindia.com</a></li><li>Bhubaneswar, Odisha</li><li><a href="login.html">Login</a></li></ul></div>
+    </div>
+    <div class="footer-bottom">
+      <span>© <span id="year"></span> Motamax India Private Limited. All rights reserved.</span>
+      <span>ISO 9001:2015 · MSME · DPIIT #startupindia</span>
+    </div>
+  </div>
+</footer>
+
+<div class="toast glass glass-strong" id="toast" role="status"></div>
+
+<script src="js/main.js?v=7e2c90"></script>
+<script src="js/illustrations.js?v=e5b2c7"></script>
+<script src="js/enquiry.js?v=n7s3m1"></script>
+<script src="js/social-icons.js?v=5b1d20" defer></script>
+<script src="js/site.js?v=b8d3e1" defer></script>
+<script src="js/showcase.js?v=n7s3m1" defer></script>
+</body>
+</html>

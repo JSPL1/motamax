@@ -36,3 +36,9 @@
 .socials a:hover, .socials a:focus-visible { background: var(--sc, var(--c1)); border-color: transparent; color: #fff; transform: translateY(-2px); }
 .socials[hidden], .fab[hidden], .enq-side .ci[hidden] { display: none !important; }
 .mmx-follow .socials { margin-top: 8px; }
+
+/* Nav with Solutions + MaxTap: tighter links, burger a little earlier */
+@media (max-width: 1360px) { .nav-links a { padding: 8px 10px; font-size: 13.5px; } }
+@media (max-width: 1220px) { .nav-links { display: none; } .burger { display: grid; } .nav-actions { margin-left: auto; } }
+/* Home "Explore" grid: 8 cards in 4 columns on wide screens */
+@media (min-width: 1081px) { .explore-grid { grid-template-columns: repeat(4, 1fr); } }

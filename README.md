@@ -5,6 +5,8 @@ Static website for **Motamax India Private Limited** (Bhubaneswar, Odisha) — S
 - `index.html` — home: animated capability map, client strip, key numbers, links to every page
 - `about.html` — mission, vision, values, delivery process, credentials
 - `services.html` — 3 domains + detailed expertise
+- `solutions.html` — featured solutions from the posters: body-worn cameras, CCTV solutions architect, switch automation (Aroscai panels), Aroscai smart home (posters in `assets/solutions/`)
+- `maxtap.html` — the MaxTap attendance app: features and screenshots (`assets/maxtap/`, demo data only; no prices and nothing from the owner console)
 - `industries.html` — 11 sectors with solutions and clients served
 - `stories.html` — success stories with sector filter
 - `clients.html` — key clients
@@ -22,6 +24,18 @@ Static website for **Motamax India Private Limited** (Bhubaneswar, Odisha) — S
   - **Tele-callers** see the *Open pool*, **take** enquiries into *My bucket*, update status (New → Contacted → Follow-up → Site visit → Quotation sent → Won / Lost), set follow-ups, add call notes and email the customer.
   - **Admins** also see every enquiry, who took it, team performance graphs, CSV export, team management and mail settings.
 - **Mail settings** (admin): SMTP for sending (with optional IMAP to save a copy in the Sent folder). Emails can attach the company brochure; brochure requests from the website are answered automatically.
+
+## Complaint management (service)
+
+Under **Service & complaints** in the portal (`pyserver/complaints.py`, `server/complaints.js`, `portal/complaints.js`):
+
+- **Who can use it:** admins and tele-callers see every complaint; **field engineers** (role *Field engineer*) log in to the same portal but see only the complaints they are on or registered, never the enquiry CRM. Anyone signed in can register a complaint, also straight from an enquiry.
+- **Life cycle:** new → assigned → acknowledged → travelling → at site → on hold → restored → resolved (root cause, action taken, tested by) → closed (customer rating) → reopen / cancel. Every step is in the history.
+- **Pending with whom and why:** each complaint records who holds it (service desk, engineer, Stores, OEM, customer), the hold reason, next action and follow-up date, and the time spent with each party.
+- **TAT:** response, attendance, restoration and resolution targets per priority P1–P4 (Complaint settings); the clock can pause while the complaint waits on the customer. Overdue complaints escalate automatically (L1 overdue, L2 50% past target, L3 100% past target) or by hand.
+- **Visits & photos:** each visit with arrival position; before/after photos (JPG/PNG/WebP, max 8 MB, 30 per complaint) stored in `data/complaint-photos/`.
+- **Repeat faults:** same customer + category + serial number (or site + asset) within the repeat window (default 90 days) is flagged.
+- **MIS reports** (CSV export and print): daily pending register, customer service report, TAT & escalation, waiting time by party, repeat faults, engineer workload. Plus a service dashboard.
 
 ## Media manager
 
@@ -58,6 +72,6 @@ The same site and portal also run as a Python/Flask app (`pyserver/`, `passenger
 
 `render.yaml` defines the Node web service. In Render set `ADMIN_NAME`, `ADMIN_USERNAME` (or `ADMIN_EMAIL`) and `ADMIN_PASSWORD`: that admin is created at start-up if missing (never overwritten). `SESSION_SECRET` is generated automatically.
 
-The admin named in the environment (`ADMIN_USERNAME`) is the **super admin**: only they can create/suspend/delete admins and delete any user, and no one can suspend, demote or delete the super admin. Regular admins manage tele-callers.
+The admin named in the environment (`ADMIN_USERNAME`) is the **super admin**: only they can create/suspend/delete admins and delete any user, and no one can suspend, demote or delete the super admin. Regular admins manage tele-callers and field engineers.
 
 Admins manage the team under **Team**: create users (username and/or email), edit, reset passwords, and **suspend / reactivate** (suspended users are signed out immediately; their open enquiries can be returned to the pool).
