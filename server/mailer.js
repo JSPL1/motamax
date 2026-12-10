@@ -16,13 +16,21 @@ const DEFAULTS = {
   imap: { enabled: false, host: '', port: 993, secure: true, user: '', pass: '', sentFolder: 'Sent' },
   autoBrochure: true,
 };
+// complaint notifications go from their own mailbox (GoDaddy: maxtap@motamaxindia.com); the password is entered in the portal
+const COMPLAINT_DEFAULTS = {
+  smtp: { host: 'smtpout.secureserver.net', port: 465, secure: true, user: 'maxtap@motamaxindia.com', pass: '', fromName: 'Motamax Service Desk', fromEmail: 'maxtap@motamaxindia.com', replyTo: '' },
+  imap: { enabled: true, host: 'imap.secureserver.net', port: 993, secure: true, user: '', pass: '', sentFolder: 'Sent' },
+  autoBrochure: false,
+};
+const defaultsFor = (key) => (key === 'mail-complaints' ? COMPLAINT_DEFAULTS : DEFAULTS);
 
-async function loadSettings(store) {
-  const doc = (await store.get('settings', 'mail')) || { id: 'mail' };
+async function loadSettings(store, key = 'mail') {
+  const doc = (await store.get('settings', key)) || { id: key };
+  const D = defaultsFor(key);
   return {
-    smtp: { ...DEFAULTS.smtp, ...(doc.smtp || {}) },
-    imap: { ...DEFAULTS.imap, ...(doc.imap || {}) },
-    autoBrochure: doc.autoBrochure ?? DEFAULTS.autoBrochure,
+    smtp: { ...D.smtp, ...(doc.smtp || {}) },
+    imap: { ...D.imap, ...(doc.imap || {}) },
+    autoBrochure: doc.autoBrochure ?? D.autoBrochure,
   };
 }
 
@@ -33,8 +41,8 @@ function publicSettings(s) {
 }
 
 /* Merge an update from the settings form. Empty password fields keep the stored password. */
-async function saveSettings(store, input) {
-  const cur = await loadSettings(store);
+async function saveSettings(store, input, key = 'mail') {
+  const cur = await loadSettings(store, key);
   const pick = (src, keys) => Object.fromEntries(keys.filter((k) => src && src[k] !== undefined).map((k) => [k, src[k]]));
   const smtp = { ...cur.smtp, ...pick(input.smtp, ['host', 'port', 'secure', 'user', 'fromName', 'fromEmail', 'replyTo']) };
   const imap = { ...cur.imap, ...pick(input.imap, ['enabled', 'host', 'port', 'secure', 'user', 'sentFolder']) };
@@ -42,10 +50,10 @@ async function saveSettings(store, input) {
   if (input.imap?.pass) imap.pass = encrypt(input.imap.pass);
   smtp.port = Number(smtp.port) || 587; imap.port = Number(imap.port) || 993;
   smtp.secure = Boolean(smtp.secure); imap.secure = Boolean(imap.secure); imap.enabled = Boolean(imap.enabled);
-  const doc = { id: 'mail', smtp, imap, autoBrochure: input.autoBrochure ?? cur.autoBrochure };
-  if (await store.get('settings', 'mail')) await store.update('settings', 'mail', () => doc);
+  const doc = { id: key, smtp, imap, autoBrochure: input.autoBrochure ?? cur.autoBrochure };
+  if (await store.get('settings', key)) await store.update('settings', key, () => doc);
   else await store.insert('settings', doc);
-  return loadSettings(store);
+  return loadSettings(store, key);
 }
 
 const isConfigured = (s) => Boolean(s.smtp.host && s.smtp.user && s.smtp.pass && (s.smtp.fromEmail || s.smtp.user));
@@ -91,8 +99,8 @@ async function appendToSent(s, raw) {
  * Send an email using the stored SMTP settings.
  * Returns { messageId, savedToSent, imapError }.
  */
-async function send(store, { to, subject, text, attachBrochure, senderName, replyTo }) {
-  const s = await loadSettings(store);
+async function send(store, { to, subject, text, attachBrochure, senderName, replyTo, key = 'mail' }) {
+  const s = await loadSettings(store, key);
   if (!isConfigured(s)) { const e = new Error('Email is not set up yet. Ask an admin to add SMTP details in Mail settings.'); e.status = 400; throw e; }
   const from = { name: s.smtp.fromName || 'Motamax India', address: s.smtp.fromEmail || s.smtp.user };
   const attachments = [{ filename: 'motamax-logo.png', path: LOGO(), cid: 'mmx-logo' }];
@@ -111,8 +119,8 @@ async function send(store, { to, subject, text, attachBrochure, senderName, repl
   return { messageId: info.messageId, savedToSent, imapError };
 }
 
-async function verify(store) {
-  const s = await loadSettings(store);
+async function verify(store, key = 'mail') {
+  const s = await loadSettings(store, key);
   if (!isConfigured(s)) throw Object.assign(new Error('Fill in SMTP host, username and password first.'), { status: 400 });
   await transportFor(s).verify();
   let imap = null;

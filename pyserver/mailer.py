@@ -16,6 +16,17 @@ DEFAULTS = {
     'imap': {'enabled': False, 'host': '', 'port': 993, 'secure': True, 'user': '', 'pass': '', 'sentFolder': 'Sent'},
     'autoBrochure': True,
 }
+# complaint notifications go from their own mailbox (GoDaddy: maxtap@motamaxindia.com); the password is entered in the portal
+COMPLAINT_DEFAULTS = {
+    'smtp': {'host': 'smtpout.secureserver.net', 'port': 465, 'secure': True, 'user': 'maxtap@motamaxindia.com', 'pass': '',
+             'fromName': 'Motamax Service Desk', 'fromEmail': 'maxtap@motamaxindia.com', 'replyTo': ''},
+    'imap': {'enabled': True, 'host': 'imap.secureserver.net', 'port': 993, 'secure': True, 'user': '', 'pass': '', 'sentFolder': 'Sent'},
+    'autoBrochure': False,
+}
+
+
+def _defaults(key):
+    return COMPLAINT_DEFAULTS if key == 'mail-complaints' else DEFAULTS
 
 
 class MailError(Exception):
@@ -24,12 +35,13 @@ class MailError(Exception):
         self.status = status
 
 
-def load_settings(store):
-    doc = store.get('settings', 'mail') or {}
+def load_settings(store, key='mail'):
+    doc = store.get('settings', key) or {}
+    d = _defaults(key)
     return {
-        'smtp': {**DEFAULTS['smtp'], **(doc.get('smtp') or {})},
-        'imap': {**DEFAULTS['imap'], **(doc.get('imap') or {})},
-        'autoBrochure': doc.get('autoBrochure', DEFAULTS['autoBrochure']),
+        'smtp': {**d['smtp'], **(doc.get('smtp') or {})},
+        'imap': {**d['imap'], **(doc.get('imap') or {})},
+        'autoBrochure': doc.get('autoBrochure', d['autoBrochure']),
     }
 
 
@@ -46,8 +58,8 @@ def public_settings(s):
     return {'smtp': strip(s['smtp']), 'imap': strip(s['imap']), 'autoBrochure': s['autoBrochure'], 'configured': is_configured(s)}
 
 
-def save_settings(store, data):
-    cur = load_settings(store)
+def save_settings(store, data, key='mail'):
+    cur = load_settings(store, key)
     smtp, imap = dict(cur['smtp']), dict(cur['imap'])
     for k in ('host', 'port', 'secure', 'user', 'fromName', 'fromEmail', 'replyTo'):
         if k in (data.get('smtp') or {}):
@@ -70,12 +82,12 @@ def save_settings(store, data):
     smtp['secure'] = bool(smtp['secure'])
     imap['secure'] = bool(imap['secure'])
     imap['enabled'] = bool(imap['enabled'])
-    doc = {'id': 'mail', 'smtp': smtp, 'imap': imap, 'autoBrochure': data.get('autoBrochure', cur['autoBrochure'])}
-    if store.get('settings', 'mail'):
-        store.update('settings', 'mail', lambda _: doc)
+    doc = {'id': key, 'smtp': smtp, 'imap': imap, 'autoBrochure': data.get('autoBrochure', cur['autoBrochure'])}
+    if store.get('settings', key):
+        store.update('settings', key, lambda _: doc)
     else:
         store.insert('settings', doc)
-    return load_settings(store)
+    return load_settings(store, key)
 
 
 def render_html(body, sender_name):
@@ -118,8 +130,8 @@ def _imap(s):
     return client
 
 
-def send(store, to, subject, text, attach_brochure=False, sender_name=None, reply_to=None):
-    s = load_settings(store)
+def send(store, to, subject, text, attach_brochure=False, sender_name=None, reply_to=None, key='mail'):
+    s = load_settings(store, key)
     if not is_configured(s):
         raise MailError('Email is not set up yet. Ask an admin to add SMTP details in Mail settings.', 400)
     m = s['smtp']
@@ -166,8 +178,8 @@ def send(store, to, subject, text, attach_brochure=False, sender_name=None, repl
     return {'messageId': msg['Message-ID'], 'savedToSent': saved, 'imapError': imap_error}
 
 
-def verify(store):
-    s = load_settings(store)
+def verify(store, key='mail'):
+    s = load_settings(store, key)
     if not is_configured(s):
         raise MailError('Fill in SMTP host, username and password first.', 400)
     try:

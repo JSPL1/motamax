@@ -35,6 +35,40 @@ const DEFAULT_SLA = {
   P3: { response: 4, attend: 24, restore: 48, resolve: 72 },
   P4: { response: 8, attend: 48, restore: 96, resolve: 120 },
 };
+// predefined complaint types shown to clients: [id, name, category, default priority, common = shown in the top 10]
+const DEFAULT_TYPES = [
+  ['cctv-down', 'CCTV camera not working / no video', 'CCTV / surveillance', 'P2', true],
+  ['nvr-rec', 'NVR / DVR not recording or no playback', 'CCTV / surveillance', 'P2', true],
+  ['remote-view', 'Mobile / remote view not working', 'CCTV / surveillance', 'P3', true],
+  ['net-down', 'Network / internet down', 'Networking / Wi-Fi', 'P2', true],
+  ['wifi', 'Wi-Fi slow or not connecting', 'Networking / Wi-Fi', 'P3', true],
+  ['automation', 'Smart switch / home automation not responding', 'Switch automation / smart home', 'P3', true],
+  ['door-lock', 'Smart door lock not opening / battery issue', 'Smart door lock', 'P2', true],
+  ['access', 'Biometric / access control not working', 'Access control', 'P2', true],
+  ['ups', 'UPS / battery backup failure', 'Solar / UPS / battery', 'P2', true],
+  ['maxtap', 'MaxTap app login / attendance issue', 'MaxTap attendance', 'P3', true],
+  ['cctv-image', 'Camera picture blurred / night vision problem', 'CCTV / surveillance', 'P3', false],
+  ['cctv-damage', 'Camera damaged / needs relocation', 'CCTV / surveillance', 'P3', false],
+  ['hdd', 'Hard disk full / HDD error', 'CCTV / surveillance', 'P2', false],
+  ['bwc', 'Body-worn camera charging / upload issue', 'Body-worn camera', 'P3', false],
+  ['fire-alarm', 'Fire alarm panel fault / false alarm', 'Fire alarm / PA', 'P1', false],
+  ['pa', 'PA system / speaker not working', 'Fire alarm / PA', 'P3', false],
+  ['power', 'Power failure / MCB tripping', 'Electrical (HT / LT)', 'P1', false],
+  ['earthing', 'Earthing / voltage fluctuation', 'Electrical (HT / LT)', 'P2', false],
+  ['solar', 'Solar generation low / inverter error', 'Solar / UPS / battery', 'P3', false],
+  ['videowall', 'Video wall / display not working', 'Video wall / control room', 'P2', false],
+  ['vms', 'Control room / VMS software issue', 'Software / IT', 'P2', false],
+  ['telecom', 'Telephone / radio / intercom not working', 'Telecom / radio', 'P3', false],
+  ['boom', 'Boom barrier / gate automation fault', 'Access control', 'P2', false],
+  ['fibre', 'Fibre / cable cut', 'Networking / Wi-Fi', 'P1', false],
+  ['router', 'Router / firewall configuration change', 'Networking / Wi-Fi', 'P4', false],
+  ['user-access', 'Password reset / user access request', 'Software / IT', 'P4', false],
+  ['firmware', 'Software update / firmware upgrade', 'Software / IT', 'P4', false],
+  ['new-device', 'Additional device / new installation request', 'Other', 'P4', false],
+  ['pm-visit', 'Preventive maintenance visit request', 'Other', 'P4', false],
+  ['other', 'Other issue', 'Other', 'P3', false],
+];
+const MAIL_EVENTS = ['registered', 'assigned', 'resolved', 'closed'];
 const PRIORITY_LABEL = { P1: 'P1 · Critical', P2: 'P2 · High', P3: 'P3 · Medium', P4: 'P4 · Low' };
 const PHOTO_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const MAX_PHOTO = 8 * 1024 * 1024;
@@ -52,12 +86,18 @@ module.exports = function initComplaints(app, store, h) {
   const PHOTO_DIR = path.join(dataDir, 'complaint-photos');
   const isAdmin = (u) => u.role === 'admin';
   const onTeam = (u, c) => c.engineerId === u.id || (c.supportIds || []).includes(u.id);
-  const canView = (u, c) => ['admin', 'telecaller'].includes(u.role) || onTeam(u, c) || c.createdBy === u.id;
+  const canView = (u, c) => (u.role === 'client' ? c.clientId === u.id : ['admin', 'telecaller'].includes(u.role) || onTeam(u, c) || c.createdBy === u.id);
+  const clientCard = (x) => ({ id: x.id, name: x.name, company: x.company || '', phone: x.phone || '', email: x.email || '',
+    address: [x.address, x.city, x.state, x.pincode].filter(Boolean).join(', '),
+    sites: String(x.sites || '').split('\n').map((l) => l.trim()).filter(Boolean), contract: x.contract || '', fixedEngineerIds: x.fixedEngineerIds || [] });
 
   async function loadSettings() {
     const doc = (await store.get('settings', 'complaints')) || {};
     const sla = Object.fromEntries(PRIORITIES.map((p) => [p, { ...DEFAULT_SLA[p], ...((doc.sla || {})[p] || {}) }]));
-    return { sla, repeatDays: Number(doc.repeatDays) || 90, pauseOnCustomer: doc.pauseOnCustomer ?? true, categories: doc.categories || CATEGORIES };
+    const types = doc.types || DEFAULT_TYPES.map(([id, name, category, priority, common]) => ({ id, name, category, priority, common }));
+    const ev = doc.mailEvents || {};
+    return { sla, repeatDays: Number(doc.repeatDays) || 90, pauseOnCustomer: doc.pauseOnCustomer ?? true, categories: doc.categories || CATEGORIES, types,
+      mailEvents: Object.fromEntries(MAIL_EVENTS.map((k) => [k, ev[k] ?? true])), mailClient: doc.mailClient ?? true, mailEngineer: doc.mailEngineer ?? true, mailDesk: doc.mailDesk || '' };
   }
   async function getOr404(id, u) {
     const c = await store.get('complaints', id);
@@ -111,13 +151,17 @@ module.exports = function initComplaints(app, store, h) {
   /* ---------------- meta / settings ---------------- */
   app.get('/api/complaints/meta', requireUser, wrap(async (req, res) => {
     const s = await loadSettings();
-    const engineers = (await store.all('users')).filter((x) => x.active && ['engineer', 'admin'].includes(x.role))
+    const users = await store.all('users');
+    const engineers = req.user.role === 'client' ? [] : users.filter((x) => x.active && ['engineer', 'admin'].includes(x.role))
       .map((x) => ({ id: x.id, name: x.name, role: x.role, phone: x.phone || '', availability: x.availability || 'available', availabilityNote: x.availabilityNote || '', availabilityAt: x.availabilityAt || null }))
       .sort((a, b) => (a.role !== 'engineer') - (b.role !== 'engineer') || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
     res.json({ priorities: PRIORITIES, priorityLabels: PRIORITY_LABEL, statuses: STATUSES, parties: PARTIES,
       holdReasons: Object.fromEntries(Object.entries(HOLD_REASONS).map(([k, v]) => [k, { label: v[0], party: v[1] }])),
       categories: s.categories, sources: SOURCES, contracts: CONTRACTS, sla: s.sla, repeatDays: s.repeatDays, pauseOnCustomer: s.pauseOnCustomer,
-      engineers, me: { role: req.user.role } });
+      engineers, me: { role: req.user.role }, types: s.types,
+      notify: isAdmin(req.user) ? { mailEvents: s.mailEvents, mailClient: s.mailClient, mailEngineer: s.mailEngineer, mailDesk: s.mailDesk } : null,
+      clients: (req.user.role === 'client' ? [req.user] : users.filter((x) => x.active && x.role === 'client')).map(clientCard)
+        .sort((a, b) => (a.company || a.name).toLowerCase().localeCompare((b.company || b.name).toLowerCase())) });
   }));
 
   app.put('/api/complaints/settings', requireUser, wrap(async (req, res) => {
@@ -139,8 +183,26 @@ module.exports = function initComplaints(app, store, h) {
     let cats = (b.categories || cur.categories).map((x) => clean(x, 80)).filter(Boolean).slice(0, 40);
     if (!cats.length) cats = CATEGORIES;
     const r = parseInt(b.repeatDays ?? cur.repeatDays, 10);
+    let types = cur.types;
+    if (Array.isArray(b.types)) {
+      types = []; const seen = new Set();
+      for (const t of b.types.slice(0, 60)) {
+        const name = clean(t?.name, 120);
+        if (!name) continue;
+        let id = clean(t.id, 40) || newId();
+        if (seen.has(id)) id = newId();
+        seen.add(id);
+        types.push({ id, name, category: clean(t.category, 80) || 'Other', priority: PRIORITIES.includes(t.priority) ? t.priority : 'P3', common: Boolean(t.common) });
+      }
+      if (!types.length) throw fail(400, 'Keep at least one complaint type.');
+    }
+    const desk = String(b.mailDesk ?? cur.mailDesk ?? '').replace(/;/g, ',').split(',').map((x) => clean(x, 160).toLowerCase()).filter(Boolean);
+    if (!desk.every(isEmail)) throw fail(400, 'Service desk copy: enter valid email addresses, separated by commas.');
+    const ev = b.mailEvents && typeof b.mailEvents === 'object' ? b.mailEvents : cur.mailEvents;
     const doc = { id: 'complaints', sla, repeatDays: Number.isNaN(r) ? cur.repeatDays : Math.max(7, Math.min(365, r)),
-      pauseOnCustomer: Boolean(b.pauseOnCustomer ?? cur.pauseOnCustomer), categories: [...new Set(cats)] };
+      pauseOnCustomer: Boolean(b.pauseOnCustomer ?? cur.pauseOnCustomer), categories: [...new Set(cats)], types,
+      mailEvents: Object.fromEntries(MAIL_EVENTS.map((k) => [k, Boolean(ev[k] ?? true)])), mailClient: Boolean(b.mailClient ?? cur.mailClient),
+      mailEngineer: Boolean(b.mailEngineer ?? cur.mailEngineer), mailDesk: desk.join(', ') };
     if (await store.get('settings', 'complaints')) await store.update('settings', 'complaints', () => doc); else await store.insert('settings', doc);
     res.json(await loadSettings());
   }));
@@ -176,7 +238,31 @@ module.exports = function initComplaints(app, store, h) {
 
   /* ---------------- create / edit ---------------- */
   app.post('/api/complaints', requireUser, wrap(async (req, res) => {
-    const u = req.user; const b = req.body || {};
+    const u = req.user; const b = { ...(req.body || {}) };
+    const settings = await loadSettings();
+    const ctype = settings.types.find((t) => t.id === b.typeId) || null;
+    let client = null;
+    if (u.role === 'client') {
+      client = u;
+      b.priority = ctype ? ctype.priority : 'P3';
+      b.source = 'Customer portal / website';
+      b.customer = u.company || u.name;
+      b.reportedBy = b.reportedBy || u.name;
+      delete b.reportedAt;
+    } else if (b.clientId) {
+      client = await store.get('users', String(b.clientId));
+      if (!client || client.role !== 'client') throw fail(400, 'Choose a valid client account.');
+      b.customer = b.customer || client.company || client.name;
+    }
+    if (client) {
+      const addr = [client.address, client.city, client.state, client.pincode].filter(Boolean).join(', ');
+      for (const [k, v] of [['address', addr], ['contactName', client.name], ['contactPhone', client.phone], ['contactEmail', client.email], ['contract', client.contract]]) if (!b[k] && v) b[k] = v;
+    }
+    if (ctype) {
+      b.category = b.category || ctype.category;
+      b.title = b.title || ctype.name;
+      if (!b.priority) b.priority = ctype.priority;
+    }
     const f = fieldsFrom(b);
     if (!f.customer || !f.title) throw fail(400, 'Customer and the fault summary are required.');
     if (!f.category) throw fail(400, 'Choose the system / category.');
@@ -193,20 +279,29 @@ module.exports = function initComplaints(app, store, h) {
       rootCause: '', actionTaken: '', partsUsed: '', testedBy: '', testResult: '', pendingWork: '',
       customerConfirmedBy: '', rating: null, feedback: '', reopenCount: 0, repeatOf: null, repeatOfRef: null,
       escalations: [], visits: [], photos: [], segments: [{ party: 'coordinator', status: 'new', from: reported, to: null }],
-      linkedEnquiryId: clean(b.enquiryId, 20) || null, history: [] };
-    const rep = await findRepeat(doc, await loadSettings());
+      linkedEnquiryId: clean(b.enquiryId, 20) || null, history: [],
+      clientId: client ? client.id : null, typeId: ctype ? ctype.id : null, type: ctype ? ctype.name : '' };
+    const rep = await findRepeat(doc, settings);
     if (rep) { doc.repeatOf = rep.id; doc.repeatOfRef = rep.ref; }
     log(doc, u, 'created', `Registered by ${u.name}${rep ? ' · repeat of ' + rep.ref : ''}`);
     await store.insert('complaints', doc);
+    if (h.notify) h.notify('registered', doc, u);
+    let fixed = null;
+    for (const id of (client && client.fixedEngineerIds) || []) {
+      const e = await store.get('users', id);
+      if (e && e.active && ['engineer', 'admin'].includes(e.role)) { fixed = e; break; }
+    }
     if (b.engineerId && isAdmin(u)) doc = await doAction(doc.id, u, { action: 'assign', engineerId: b.engineerId, plannedAt: b.plannedAt, note: '' });
     else if (u.role === 'engineer' && b.selfAssign) doc = await doAction(doc.id, u, { action: 'assign', engineerId: u.id, plannedAt: b.plannedAt, note: 'Self-assigned by engineer' }, true);
+    else if (fixed) doc = await doAction(doc.id, { id: '_auto', name: 'Auto-assign', role: 'system' }, { action: 'assign', engineerId: fixed.id, note: 'Fixed engineer for this client' }, true);
     res.status(201).json({ complaint: doc });
   }));
 
   app.patch('/api/complaints/:id', requireUser, wrap(async (req, res) => {
-    const u = req.user; const b = req.body || {};
+    const u = req.user; const b = { ...(req.body || {}) };
     const c = await getOr404(req.params.id, u);
     if (!(isAdmin(u) || c.createdBy === u.id)) throw fail(403, 'Only an admin or the person who registered it can edit the details.');
+    if (u.role === 'client') for (const k of ['customer', 'priority', 'source', 'contract', 'reportedAt']) delete b[k];
     const f = fieldsFrom({ ...c, ...b });
     if (!f.customer || !f.title) throw fail(400, 'Customer and the fault summary are required.');
     const reported = 'reportedAt' in b && isAdmin(u) ? isoOrNull(b.reportedAt) : null;
@@ -343,8 +438,8 @@ module.exports = function initComplaints(app, store, h) {
           break;
         }
         case 'close': {
-          if (need(admin || u.role === 'telecaller', 'Only an admin or the service desk can close.') || state(d.status === 'resolved', 'Resolve the complaint before closing.')) return null;
-          d.customerConfirmedBy = clean(b.customerConfirmedBy, 120);
+          if (need(admin || ['telecaller', 'client'].includes(u.role), 'Only an admin, the service desk or the client can close.') || state(d.status === 'resolved', 'Resolve the complaint before closing.')) return null;
+          d.customerConfirmedBy = clean(b.customerConfirmedBy, 120) || (u.role === 'client' ? u.name : '');
           const r = parseInt(b.rating, 10);
           d.rating = r >= 1 && r <= 5 ? r : null;
           d.feedback = cleanm(b.feedback, 1000);
@@ -354,7 +449,7 @@ module.exports = function initComplaints(app, store, h) {
           break;
         }
         case 'reopen':
-          if (need(admin, 'Only an admin can reopen.') || state(['resolved', 'closed'].includes(d.status), 'Only resolved or closed complaints can be reopened.') || state(note, 'Give the reason for reopening.')) return null;
+          if (need(admin || (u.role === 'client' && d.status === 'resolved'), 'Only an admin can reopen.') || state(['resolved', 'closed'].includes(d.status), 'Only resolved or closed complaints can be reopened.') || state(note, 'Give the reason for reopening.')) return null;
           d.reopenCount = (d.reopenCount || 0) + 1;
           Object.assign(d, { resolvedAt: null, closedAt: null, rating: null, nextAction: 'Re-attend: ' + note });
           setState(d, d.engineerId ? 'assigned' : 'new', d.engineerId ? 'engineer' : 'coordinator');
@@ -367,7 +462,7 @@ module.exports = function initComplaints(app, store, h) {
           log(d, u, 'cancelled', note);
           break;
         case 'escalate': {
-          if (state(OPEN.has(d.status), 'Only open complaints can be escalated.') || state(note, 'Describe why it is escalated.')) return null;
+          if (need(u.role !== 'client', 'Please add a note; the service desk will escalate it.') || state(OPEN.has(d.status), 'Only open complaints can be escalated.') || state(note, 'Describe why it is escalated.')) return null;
           const lvl = Math.max(1, Math.min(3, parseInt(b.level, 10) || 1));
           const to = clean(b.to, 120);
           (d.escalations = d.escalations || []).push({ at: t, by: u.id, byName: u.name, level: lvl, to, note });
@@ -399,7 +494,7 @@ module.exports = function initComplaints(app, store, h) {
     });
     if (err) throw fail(err[0], err[1]);
     if (!doc) throw fail(404, 'Complaint not found');
-    if (a === 'assign' && h.notify) h.notify(doc, engTarget, u);
+    if (['assign', 'resolve', 'close'].includes(a) && h.notify) h.notify({ assign: 'assigned', resolve: 'resolved', close: 'closed' }[a], doc, u);
     return doc;
   }
 
@@ -460,5 +555,5 @@ module.exports = function initComplaints(app, store, h) {
     res.json({ complaint: doc });
   }));
 
-  return { PRIORITY_LABEL };
+  return { PRIORITY_LABEL, DEFAULT_SLA, fmtIst };
 };

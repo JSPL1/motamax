@@ -541,3 +541,20 @@ a.p-kpi:hover { transform: translateY(-2px); }
   .c-filters input[type=search] { min-width: 0; width: 100%; } .c-filters select { flex: 1 1 45%; }
   .c-avail { padding: 12px; } .c-avail-pick button { padding: 6px 11px; }
 }
+
+/* ---------- client / engineer logins ---------- */
+.c-type-chips { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 6px; }
+.c-chip { cursor: pointer; padding: 8px 12px; border-radius: 12px; font: 600 13px Inter, system-ui, sans-serif; color: var(--text); background: var(--glass); border: 1px solid var(--glass-border); text-align: left; }
+.c-chip:hover { border-color: #1A9BD7; }
+.c-chip.on { color: #fff; background: linear-gradient(135deg, #3436A8, #1A9BD7); border-color: transparent; }
+.c-more { border: 1px solid var(--glass-border); border-radius: 16px; padding: 10px 14px; margin: 0 0 12px; }
+.c-more > summary { cursor: pointer; font-weight: 700; color: var(--text-2); }
+.c-more[open] > summary { margin-bottom: 10px; }
+.c-sticky-save { position: sticky; bottom: 12px; z-index: 5; display: flex; justify-content: flex-end; max-width: 1000px; margin: 0 0 18px; }
+.c-sticky-save .p-btn { box-shadow: 0 10px 30px rgba(35, 36, 110, .3); }
+#cs-types .p-table td { padding: 6px 8px; }
+#cs-types .p-table input:not([type=checkbox]), #cs-types .p-table select { width: 100%; }
+.p-card > .c-tabs { margin-bottom: 14px; }
+.p-team td small { line-height: 1.35; }
+.p-form-row label.p-check { flex-direction: row; align-items: center; margin-bottom: 10px; }
+#cs-types .p-table td:first-child { width: 48%; }

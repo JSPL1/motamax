@@ -38,6 +38,14 @@
   const me = () => P.me();
   const isAdmin = () => me().role === 'admin';
   const isEng = () => me().role === 'engineer';
+  const isClient = () => me().role === 'client';
+  const isField = () => isEng() || isClient();
+  // plain-language status for clients
+  function clientStage(c) {
+    return { new: 'Registered — assigning an engineer', assigned: 'Engineer assigned', acknowledged: c.plannedAt ? 'Visit planned ' + fmtDate(c.plannedAt) : 'Engineer will plan the visit',
+      travelling: 'Engineer on the way', at_site: 'Engineer working at site', on_hold: c.party === 'customer' ? 'Waiting for you: ' + (META?.holdReasons[c.holdReason]?.label || '') : 'On hold — parts / support awaited',
+      restored: 'Service restored — permanent fix pending', resolved: 'Resolved — please confirm', closed: 'Closed', cancelled: 'Cancelled' }[c.status] || c.status;
+  }
   const isDesk = () => ['admin', 'telecaller'].includes(me().role);
   async function meta(force) { if (!META || force) META = await P.api('/complaints/meta'); return META; }
 
@@ -141,10 +149,18 @@
 
   /* ---------------- register / edit ---------------- */
   let LIST_CACHE = [];
+  const typeOptions = (types, cur) => {
+    const common = types.filter((t) => t.common);
+    const cats = [...new Set(types.filter((t) => !t.common).map((t) => t.category))];
+    return `${common.length ? `<optgroup label="Most common">${common.map((t) => `<option value="${esc(t.id)}" ${t.id === cur ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>` : ''}`
+      + cats.map((cat) => `<optgroup label="${esc(cat)}">${types.filter((t) => !t.common && t.category === cat).map((t) => `<option value="${esc(t.id)}" ${t.id === cur ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>`).join('');
+  };
   async function complaintForm(prefill = {}, existing = null) {
     const m = await meta();
     if (!LIST_CACHE.length) { try { LIST_CACHE = (await P.api('/complaints')).complaints; } catch { /* ignore */ } }
     const c = existing || prefill;
+    const types = m.types || [];
+    if (isClient()) { clientForm(m, c, existing); return; }
     const customers = [...new Set(LIST_CACHE.map((x) => x.customer).filter(Boolean))].sort();
     const sites = [...new Set(LIST_CACHE.map((x) => x.site).filter(Boolean))].sort();
     const engOpts = m.engineers.map((e) => `<option value="${e.id}">${esc(e.name)}${e.role === 'admin' ? ' (admin)' : ''} · ${esc(AVAIL[e.availability]?.[0] || '')}</option>`).join('');
@@ -152,6 +168,7 @@
       <p class="p-muted">${existing ? 'Update the customer, asset or fault details.' : 'Every complaint gets a reference number and is tracked until it is closed.'}</p>
       <form id="cForm" class="p-form c-form">
         <fieldset><legend>Customer &amp; site</legend>
+          ${!existing && m.clients?.length ? `<label class="p-block">Client account <small class="p-muted">(links it to the client's login and sends them emails)</small><select name="clientId"><option value="">No client login / walk-in customer</option>${m.clients.map((x) => `<option value="${x.id}">${esc(x.company || x.name)}${x.company ? ' — ' + esc(x.name) : ''}</option>`).join('')}</select></label><p class="p-hint" id="fixedHint" hidden></p>` : ''}
           <div class="p-form-row"><label>Customer / organisation*<input name="customer" list="dlCust" value="${esc(c.customer || '')}" required autocomplete="off"></label>
             <label>Site / plant / location<input name="site" list="dlSite" value="${esc(c.site || '')}" autocomplete="off"></label></div>
           <label class="p-block">Address<input name="address" value="${esc(c.address || '')}"></label>
@@ -159,23 +176,24 @@
             <label>Contact phone<input name="contactPhone" type="tel" value="${esc(c.contactPhone || '')}"></label>
             <label>Contact email<input name="contactEmail" type="email" value="${esc(c.contactEmail || '')}"></label></div>
         </fieldset>
-        <fieldset><legend>Asset / system</legend>
-          <div class="p-form-row"><label>System / category*<select name="category" required><option value="">Choose…</option>${opt(m.categories, c.category)}</select></label>
-            <label>Asset / equipment<input name="assetName" value="${esc(c.assetName || '')}" placeholder="e.g. PTZ camera – Gate 2"></label></div>
-          <div class="p-form-row three"><label>Make / model<input name="assetModel" value="${esc(c.assetModel || '')}"></label>
-            <label>Serial no.<input name="assetSerial" value="${esc(c.assetSerial || '')}"></label>
-            <label>Location at site<input name="assetLocation" value="${esc(c.assetLocation || '')}"></label></div>
-        </fieldset>
         <fieldset><legend>Fault</legend>
+          ${existing ? '' : `<label class="p-block">Complaint type<select name="typeId"><option value="">Choose…</option>${typeOptions(types, c.typeId)}</select></label>`}
           <label class="p-block">Fault summary*<input name="title" value="${esc(c.title || '')}" required placeholder="e.g. Camera offline since morning"></label>
           <label class="p-block">Details<textarea name="description" rows="3">${esc(c.description || '')}</textarea></label>
-          <div class="p-form-row three"><label>Priority<select name="priority">${opt(m.priorities, c.priority || 'P3', (p) => m.priorityLabels[p])}</select></label>
-            <label>Source<select name="source"><option value="">—</option>${opt(m.sources, c.source)}</select></label>
+          <div class="p-form-row three"><label>System / category*<select name="category" required><option value="">Choose…</option>${opt(m.categories, c.category)}</select></label>
+            <label>Priority<select name="priority">${opt(m.priorities, c.priority || 'P3', (p) => m.priorityLabels[p])}</select></label>
+            <label>Source<select name="source"><option value="">—</option>${opt(m.sources, c.source)}</select></label></div>
+        </fieldset>
+        <details class="c-more" ${existing ? 'open' : ''}><summary>Asset, contract and reporting details</summary>
+          <div class="p-form-row"><label>Asset / equipment<input name="assetName" value="${esc(c.assetName || '')}" placeholder="e.g. PTZ camera – Gate 2"></label>
+            <label>Location at site<input name="assetLocation" value="${esc(c.assetLocation || '')}"></label></div>
+          <div class="p-form-row three"><label>Make / model<input name="assetModel" value="${esc(c.assetModel || '')}"></label>
+            <label>Serial no.<input name="assetSerial" value="${esc(c.assetSerial || '')}"></label>
             <label>Contract<select name="contract"><option value="">—</option>${opt(m.contracts, c.contract)}</select></label></div>
           <div class="p-form-row"><label>Reported by (customer side)<input name="reportedBy" value="${esc(c.reportedBy || '')}"></label>
             <label>Reported at<input name="reportedAt" type="datetime-local" value="${toLocal(c.reportedAt || new Date().toISOString())}" ${existing && !isAdmin() ? 'disabled' : ''}></label></div>
-        </fieldset>
-        ${existing ? '' : isAdmin() ? `<fieldset><legend>Assignment (optional)</legend><div class="p-form-row"><label>Assign engineer<select name="engineerId"><option value="">Later</option>${engOpts}</select></label><label>Planned visit<input name="plannedAt" type="datetime-local"></label></div></fieldset>`
+        </details>
+        ${existing ? '' : isAdmin() ? `<fieldset><legend>Assignment</legend><div class="p-form-row"><label>Assign engineer<select name="engineerId"><option value="">Later / client's fixed engineer</option>${engOpts}</select></label><label>Planned visit<input name="plannedAt" type="datetime-local"></label></div></fieldset>`
         : isEng() ? `<label class="p-check"><input type="checkbox" name="selfAssign" checked> Assign to me (I am attending this)</label>` : ''}
         <p class="p-hint" id="slaHint"></p>
         <div class="c-form-foot"><button class="p-btn p-btn-primary" type="submit">${existing ? 'Save changes' : 'Register complaint'}</button><button class="p-btn" type="button" id="cCancel">Cancel</button></div>
@@ -186,6 +204,22 @@
     const f = $('#cForm');
     const hint = () => { const s = m.sla[f.priority.value]; $('#slaHint').innerHTML = `TAT for ${esc(m.priorityLabels[f.priority.value])}: respond in <b>${s.response} h</b>, attend in <b>${s.attend} h</b>, restore in <b>${s.restore} h</b>, resolve in <b>${s.resolve} h</b>.`; };
     f.priority.addEventListener('change', hint); hint();
+    f.typeId?.addEventListener('change', () => {
+      const t = types.find((x) => x.id === f.typeId.value); if (!t) return;
+      if (m.categories.includes(t.category)) f.category.value = t.category;
+      f.priority.value = t.priority; hint();
+      if (!f.title.value || types.some((x) => x.name === f.title.value)) f.title.value = t.name;
+    });
+    f.clientId?.addEventListener('change', () => {
+      const cl = m.clients.find((x) => x.id === f.clientId.value);
+      const fh = $('#fixedHint');
+      if (!cl) { fh.hidden = true; return; }
+      f.customer.value = cl.company || cl.name;
+      for (const [k, v] of [['address', cl.address], ['contactName', cl.name], ['contactPhone', cl.phone], ['contactEmail', cl.email], ['contract', cl.contract]]) if (v) f[k].value = v;
+      if (cl.sites.length) { f.site.value = f.site.value || cl.sites[0]; $('#dlSite').innerHTML = cl.sites.map((x) => `<option value="${esc(x)}">`).join(''); }
+      const fixed = cl.fixedEngineerIds.map((id) => m.engineers.find((e) => e.id === id)?.name).filter(Boolean);
+      fh.hidden = !fixed.length; fh.innerHTML = fixed.length ? `Fixed engineer for this client: <b>${esc(fixed.join(', '))}</b> — assigned automatically unless you choose someone else.` : '';
+    });
     f.customer.addEventListener('change', () => {
       // fill contact details from this customer's latest complaint
       const last = LIST_CACHE.find((x) => x.customer.toLowerCase() === f.customer.value.trim().toLowerCase());
@@ -193,19 +227,59 @@
       for (const k of ['site', 'address', 'contactName', 'contactPhone', 'contactEmail', 'contract']) if (!f[k].value && last[k]) f[k].value = last[k];
     });
     $('#cCancel').addEventListener('click', closeModal);
+    submitForm(f, prefill, existing);
+  }
+  function submitForm(f, prefill, existing) {
     f.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const d = Object.fromEntries(new FormData(f));
-      d.reportedAt = fromLocal(d.reportedAt); d.plannedAt = fromLocal(d.plannedAt); d.selfAssign = Boolean(d.selfAssign);
+      if ('reportedAt' in d) d.reportedAt = fromLocal(d.reportedAt);
+      if ('plannedAt' in d) d.plannedAt = fromLocal(d.plannedAt);
+      d.selfAssign = Boolean(d.selfAssign);
       if (prefill.enquiryId) d.enquiryId = prefill.enquiryId;
       const btn = f.querySelector('[type=submit]'); busy(btn, true);
       try {
         const r = existing ? await P.api('/complaints/' + existing.id, { method: 'PATCH', body: d }) : await P.api('/complaints', { method: 'POST', body: d });
         closeModal(); LIST_CACHE = [];
-        toast(existing ? 'Complaint updated' : `Complaint ${r.complaint.ref} registered${r.complaint.repeatOfRef ? ' · repeat of ' + r.complaint.repeatOfRef : ''}`);
+        toast(existing ? 'Complaint updated' : `Complaint ${r.complaint.ref} registered${r.complaint.engineerName ? ' · engineer: ' + r.complaint.engineerName : ''}${r.complaint.repeatOfRef ? ' · repeat of ' + r.complaint.repeatOfRef : ''}`);
+        P.refreshCounts();
         if (location.hash === '#/complaint/' + r.complaint.id) P.route(); else location.hash = '#/complaint/' + r.complaint.id;
       } catch (err) { toast(err.message, 'err'); busy(btn, false); }
     });
+  }
+  // the client's own form: pick a predefined complaint type (10 most common first), site, equipment and a description
+  function clientForm(m, c, existing) {
+    const types = m.types || [];
+    const me0 = m.clients?.[0] || {};
+    const common = types.filter((t) => t.common).slice(0, 10);
+    const sites = me0.sites || [];
+    openModal(`<h2>${existing ? 'Edit ' + esc(existing.ref) : 'Register a complaint'}</h2>
+      <p class="p-muted">${existing ? 'Update the details of your complaint.' : 'Tell us what is wrong. You get a complaint number and email updates until it is fixed.'}</p>
+      <form id="cForm" class="p-form c-form">
+        ${existing ? '' : `<div class="p-block"><small>Most common problems — tap one</small><div class="c-type-chips">${common.map((t) => `<button type="button" class="c-chip" data-type="${esc(t.id)}">${esc(t.name)}</button>`).join('')}</div></div>
+        <label class="p-block">Complaint type*<select name="typeId" required><option value="">Choose the problem…</option>${typeOptions(types, c.typeId)}</select></label>`}
+        <div class="p-form-row"><label>Site / location${sites.length ? `*<select name="site" required>${sites.map((x) => `<option ${x === c.site ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : `<input name="site" value="${esc(c.site || '')}" placeholder="e.g. Head office, 2nd floor">`}</label>
+          <label>Equipment / device<input name="assetName" value="${esc(c.assetName || '')}" placeholder="e.g. Camera near main gate"></label></div>
+        <label class="p-block">Describe the problem*<textarea name="description" rows="4" required placeholder="What happened, since when, anything you already tried">${esc(c.description || '')}</textarea></label>
+        <div class="p-form-row three"><label>Contact person<input name="contactName" value="${esc(c.contactName || me().name)}"></label>
+          <label>Contact phone<input name="contactPhone" type="tel" value="${esc(c.contactPhone || me0.phone || '')}"></label>
+          <label>Serial no.<input name="assetSerial" value="${esc(c.assetSerial || '')}" placeholder="optional"></label></div>
+        <p class="p-hint" id="slaHint"></p>
+        <div class="c-form-foot"><button class="p-btn p-btn-primary" type="submit">${existing ? 'Save changes' : 'Submit complaint'}</button><button class="p-btn" type="button" id="cCancel">Cancel</button></div>
+      </form>`);
+    $('#modal .p-dialog').classList.add('wide');
+    const f = $('#cForm');
+    const hint = () => {
+      const t = types.find((x) => x.id === f.typeId?.value);
+      $$('.c-chip', f).forEach((b) => b.classList.toggle('on', b.dataset.type === f.typeId?.value));
+      if (!t) { $('#slaHint').innerHTML = ''; return; }
+      const s = m.sla[t.priority];
+      $('#slaHint').innerHTML = `Our target for this type: first response within <b>${s.response} h</b>, engineer at site within <b>${s.attend} h</b>, fixed within <b>${s.resolve} h</b>.`;
+    };
+    f.typeId?.addEventListener('change', hint);
+    $$('.c-chip', f).forEach((b) => b.addEventListener('click', () => { f.typeId.value = b.dataset.type; hint(); }));
+    $('#cCancel').addEventListener('click', closeModal);
+    submitForm(f, {}, existing);
   }
 
   /* ---------------- list ---------------- */
@@ -216,29 +290,35 @@
     ['resolved', 'Awaiting closure', (c) => c.status === 'resolved'], ['closed', 'Closed', (c) => ['closed', 'cancelled'].includes(c.status)], ['all', 'All', () => true],
   ];
   async function viewList() {
-    P.setTitle(isEng() ? 'My complaints' : 'Complaints');
+    P.setTitle(isField() ? 'My complaints' : 'Complaints');
     const [m, { complaints }] = await Promise.all([meta(true), P.api('/complaints')]);
     LIST_CACHE = complaints;
     const params = new URLSearchParams(location.hash.split('?')[1] || '');
     const tab = params.get('tab') || 'open';
     const mine = isEng() ? complaints.filter((c) => c.engineerId === me().id || (c.supportIds || []).includes(me().id) || c.createdBy === me().id) : complaints;
     const counts = Object.fromEntries(TABS.map(([k, , fn]) => [k, mine.filter(fn).length]));
+    counts.progress = mine.filter((c) => OPEN.includes(c.status) && c.status !== 'new').length;
+    counts.fresh = mine.filter((c) => c.status === 'assigned').length;
+    // fewer, simpler options for clients and engineers
+    const tabs = isClient() ? TABS.filter((t) => ['open', 'resolved', 'closed', 'all'].includes(t[0])).map((t) => (t[0] === 'resolved' ? ['resolved', 'Awaiting your confirmation', t[2]] : t))
+      : isEng() ? TABS.filter((t) => ['open', 'pending', 'overdue', 'followup', 'resolved', 'closed', 'all'].includes(t[0])) : TABS;
+    const kpis = isClient() ? [['Open', counts.open, '#1A9BD7', 'open'], ['Engineer working', counts.progress, '#0EA5E9', 'open'], ['Awaiting your confirmation', counts.resolved, '#22B45A', 'resolved'], ['Closed', counts.closed, '#64748B', 'closed']]
+      : isEng() ? [['My open', counts.open, '#1A9BD7', 'open'], ['New — to acknowledge', counts.fresh, '#4F46E5', 'open'], ['On hold', counts.pending, '#FF9F0A', 'pending'], ['TAT overdue', counts.overdue, '#E3342F', 'overdue']]
+        : [['Open', counts.open, '#1A9BD7', 'open'], ['Unassigned', counts.unassigned, '#4F46E5', 'unassigned'], ['Pending', counts.pending, '#FF9F0A', 'pending'],
+          ['TAT overdue', counts.overdue, '#E3342F', 'overdue'], ['Escalated', counts.escalated, '#B91C1C', 'escalated'], ['Awaiting closure', counts.resolved, '#22B45A', 'resolved']];
     const myAvail = m.engineers.find((e) => e.id === me().id);
     P.view.innerHTML = `
       ${isEng() ? `<div class="p-card c-avail"><div><small>My availability</small><b>${esc(AVAIL[myAvail?.availability || 'available'][0])}</b></div>
         <div class="c-avail-pick">${Object.entries(AVAIL).map(([k, [l, col]]) => `<button data-av="${k}" class="${(myAvail?.availability || 'available') === k ? 'on' : ''}" style="--bc:${col}">${l}</button>`).join('')}</div></div>` : ''}
-      <div class="p-kpis c-kpis">${[
-        ['Open', counts.open, '#1A9BD7', 'open'], ['Unassigned', counts.unassigned, '#4F46E5', 'unassigned'], ['Pending', counts.pending, '#FF9F0A', 'pending'],
-        ['TAT overdue', counts.overdue, '#E3342F', 'overdue'], ['Escalated', counts.escalated, '#B91C1C', 'escalated'], ['Awaiting closure', counts.resolved, '#22B45A', 'resolved'],
-      ].map(([l, v, col, t], i) => `<a class="p-kpi" href="#/complaints?tab=${t}" style="--kc:${col};--i:${i}"><small>${l}</small><b>${v}</b><i></i></a>`).join('')}</div>
+      <div class="p-kpis c-kpis" style="grid-template-columns:repeat(${kpis.length},1fr)">${kpis.map(([l, v, col, t], i) => `<a class="p-kpi" href="#/complaints?tab=${t}" style="--kc:${col};--i:${i}"><small>${l}</small><b>${v}</b><i></i></a>`).join('')}</div>
       <div class="p-card">
-        <div class="c-tabs" role="tablist">${TABS.map(([k, l]) => `<a href="#/complaints?tab=${k}" class="${k === tab ? 'on' : ''}">${l}<b>${counts[k]}</b></a>`).join('')}</div>
+        <div class="c-tabs" role="tablist">${tabs.map(([k, l]) => `<a href="#/complaints?tab=${k}" class="${k === tab ? 'on' : ''}">${l}<b>${counts[k]}</b></a>`).join('')}</div>
         <div class="p-filters c-filters">
-          <input type="search" id="cq" placeholder="Search ref, customer, site, asset, serial, fault…">
-          <select id="cp"><option value="">All priorities</option>${opt(m.priorities, '', (p) => m.priorityLabels[p])}</select>
-          <select id="cc"><option value="">All systems</option>${opt(m.categories, '')}</select>
-          <select id="cw"><option value="">Pending with: anyone</option>${Object.entries(PARTY).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
-          ${isEng() ? '' : `<select id="ce"><option value="">All engineers</option><option value="none">Unassigned</option>${m.engineers.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>`}
+          <input type="search" id="cq" placeholder="${isClient() ? 'Search complaint no., site, equipment, problem…' : 'Search ref, customer, site, asset, serial, fault…'}">
+          ${isClient() ? '' : `<select id="cp"><option value="">All priorities</option>${opt(m.priorities, '', (p) => m.priorityLabels[p])}</select>`}
+          ${isField() ? '' : `<select id="cc"><option value="">All systems</option>${opt(m.categories, '')}</select>
+          <select id="cw"><option value="">Pending with: anyone</option>${Object.entries(PARTY).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>`}
+          ${isField() ? '' : `<select id="ce"><option value="">All engineers</option><option value="none">Unassigned</option>${m.engineers.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>`}
           <button class="p-btn" id="cExport">${icon('p-download')}<span>CSV</span></button>
           <button class="p-btn p-btn-primary" id="cNew">${icon('p-plus')}<span>Register complaint</span></button>
         </div>
@@ -246,7 +326,7 @@
       </div>`;
     let rows = [];
     const draw = () => {
-      const q = $('#cq').value.trim().toLowerCase(); const pr = $('#cp').value; const ca = $('#cc').value; const w = $('#cw').value; const e = $('#ce')?.value;
+      const q = $('#cq').value.trim().toLowerCase(); const pr = $('#cp')?.value; const ca = $('#cc')?.value; const w = $('#cw')?.value; const e = $('#ce')?.value;
       const fn = (TABS.find((t) => t[0] === tab) || TABS[0])[2];
       rows = mine.filter(fn).filter((c) => (!pr || c.priority === pr) && (!ca || c.category === ca) && (!w || (c.party === w && (OPEN.includes(c.status) || c.status === 'resolved')))
         && (!e || (e === 'none' ? !c.engineerId : c.engineerId === e || (c.supportIds || []).includes(e)))
@@ -255,12 +335,12 @@
       rows.sort((a, b) => escLevel(b) - escLevel(a) || (stagesOf(b).some((s) => s.state === 'overdue') - stagesOf(a).some((s) => s.state === 'overdue')) || a.priority.localeCompare(b.priority) || a.reportedAt.localeCompare(b.reportedAt));
       if (tab === 'closed' || tab === 'all') rows.sort((a, b) => b.reportedAt.localeCompare(a.reportedAt));
       const host = $('#cRows');
-      if (!rows.length) { host.innerHTML = `<div class="p-empty">${mine.length ? 'No complaints match.' : 'No complaints yet. Use <b>Register complaint</b> to log the first one.'}</div>`; return; }
+      if (!rows.length) { host.innerHTML = `<div class="p-empty">${mine.length ? 'No complaints match.' : `No complaints yet. Use <b>Register complaint</b> to ${isClient() ? 'tell us about a problem' : 'log the first one'}.`}</div>`; return; }
       host.innerHTML = `<div class="c-list">${rows.map((c) => `
         <a class="c-row ${escLevel(c) ? 'is-esc' : ''}" href="#/complaint/${c.id}">
-          <div class="c-row-a"><b class="c-ref">${esc(c.ref)}</b>${pBadge(c.priority)}${sBadge(c.status)}${escBadge(c)}${c.repeatOfRef ? '<span class="c-rep" title="Repeat fault">↻ Repeat</span>' : ''}</div>
+          <div class="c-row-a"><b class="c-ref">${esc(c.ref)}</b>${pBadge(c.priority)}${sBadge(c.status)}${isClient() ? '' : escBadge(c)}${c.repeatOfRef ? '<span class="c-rep" title="Repeat fault">↻ Repeat</span>' : ''}</div>
           <div class="c-row-b"><b>${esc(c.customer)}</b>${c.site ? ` · ${esc(c.site)}` : ''}<span>${esc(c.title)}</span><small>${esc([c.category, c.assetName].filter(Boolean).join(' · '))}</small></div>
-          <div class="c-row-c"><small>Pending with</small>${partyChip(c)}${c.party === 'engineer' ? ` <b>${esc(pendingWith(c))}</b>` : ''}<span class="c-why">${esc(whyPending(c))}</span></div>
+          ${isClient() ? `<div class="c-row-c"><small>Status</small><b>${esc(clientStage(c))}</b></div>` : `<div class="c-row-c"><small>Pending with</small>${partyChip(c)}${c.party === 'engineer' ? ` <b>${esc(pendingWith(c))}</b>` : ''}<span class="c-why">${esc(whyPending(c))}</span></div>`}
           <div class="c-row-d"><small>${c.engineerName ? 'Engineer' : 'Engineer'}</small><b>${c.engineerName ? esc(c.engineerName) : '<span class="p-warn">Not assigned</span>'}</b><span>Age ${dur(Date.now() - ms(c.reportedAt))}</span>${c.followUpAt && OPEN.includes(c.status) ? `<span class="${overdueFollow(c) ? 'p-warn' : ''}">Follow-up ${esc(fmtDate(c.followUpAt))}</span>` : ''}${overdueVisit(c) ? '<span class="p-warn">Planned visit missed</span>' : ''}</div>
           <div class="c-row-e">${tatChip(c)}</div>
         </a>`).join('')}</div>`;
@@ -280,7 +360,7 @@
     const [m, { complaint: c }] = await Promise.all([meta(), P.api('/complaints/' + id)]);
     P.setTitle(c.ref);
     const team = c.engineerId === me().id || (c.supportIds || []).includes(me().id);
-    const can = { work: team || isAdmin(), admin: isAdmin(), desk: isDesk() };
+    const can = { work: team || isAdmin(), admin: isAdmin(), desk: isDesk(), client: isClient() };
     const st = c.status;
     const acts = [];
     const A = (k, label, cls = '') => acts.push(`<button class="p-btn ${cls}" data-act="${k}">${label}</button>`);
@@ -293,10 +373,11 @@
     if (can.work && OPEN.includes(st)) A('hold', st === 'on_hold' ? 'Change pending reason' : 'Put on hold');
     if (can.work && st === 'on_hold') A('resume', 'Resume work', 'p-btn-primary');
     if (can.desk && st === 'resolved') A('close', 'Close (customer confirmed)', 'p-btn-ok');
+    if (can.client && st === 'resolved') { A('close', 'Confirm & close', 'p-btn-ok'); A('reopen', 'Not fixed — reopen'); }
     if (can.admin && ['resolved', 'closed'].includes(st)) A('reopen', 'Reopen');
-    if (OPEN.includes(st)) A('escalate', 'Escalate', 'p-btn-ghost-danger');
+    if (OPEN.includes(st) && !can.client) A('escalate', 'Escalate', 'p-btn-ghost-danger');
     if (can.admin && OPEN.includes(st)) A('priority', 'Change priority');
-    if (isAdmin() || c.createdBy === me().id) A('edit', 'Edit details');
+    if (isAdmin() || (c.createdBy === me().id && (!can.client || st === 'new'))) A('edit', 'Edit details');
     if (can.admin && !['closed', 'cancelled'].includes(st)) A('cancel', 'Cancel', 'p-btn-ghost-danger');
     if (me().superAdmin) A('delete', 'Delete', 'p-btn-ghost-danger');
 
@@ -312,8 +393,9 @@
         <div class="c-head-top"><b class="c-ref big">${esc(c.ref)}</b>${pBadge(c.priority)}${sBadge(st)}${escBadge(c)}${c.reopenCount ? `<span class="c-rep">Reopened ×${c.reopenCount}</span>` : ''}${c.repeatOfRef ? `<a class="c-rep" href="#/complaint/${c.repeatOf}">↻ Repeat of ${esc(c.repeatOfRef)}</a>` : ''}</div>
         <h2>${esc(c.title)}</h2>
         <p class="p-muted">${esc([c.customer, c.site, c.category, c.assetName].filter(Boolean).join(' · '))}</p>
-        ${OPEN.includes(st) || st === 'resolved' ? `<div class="c-next"><div><small>Pending with</small>${partyChip(c)}${c.party === 'engineer' ? ` <b>${esc(pendingWith(c))}</b>` : ''}</div><div><small>Why</small><b>${esc(whyPending(c))}</b></div><div><small>Next action</small><b>${esc(c.nextAction || '—')}</b></div><div><small>Follow-up</small><b class="${overdueFollow(c) ? 'p-warn' : ''}">${c.followUpAt ? esc(fmtDate(c.followUpAt)) : '—'}</b></div></div>` : ''}
-        ${lvl ? `<div class="c-esc-bar l${lvl}">Escalated to <b>${esc(ESC_LEVEL[lvl])}</b>${(c.escalations || []).length ? ' · ' + esc(c.escalations[c.escalations.length - 1].note) : ' · TAT overdue'}</div>` : ''}
+        ${can.client && st !== 'cancelled' ? `<div class="c-next"><div><small>Status</small><b>${esc(clientStage(c))}</b></div><div><small>Engineer</small><b>${esc(c.engineerName || 'Being assigned')}</b></div><div><small>Registered</small><b>${esc(fmtDate(c.reportedAt))}</b></div></div>` : ''}
+        ${!can.client && (OPEN.includes(st) || st === 'resolved') ? `<div class="c-next"><div><small>Pending with</small>${partyChip(c)}${c.party === 'engineer' ? ` <b>${esc(pendingWith(c))}</b>` : ''}</div><div><small>Why</small><b>${esc(whyPending(c))}</b></div><div><small>Next action</small><b>${esc(c.nextAction || '—')}</b></div><div><small>Follow-up</small><b class="${overdueFollow(c) ? 'p-warn' : ''}">${c.followUpAt ? esc(fmtDate(c.followUpAt)) : '—'}</b></div></div>` : ''}
+        ${lvl && !can.client ? `<div class="c-esc-bar l${lvl}">Escalated to <b>${esc(ESC_LEVEL[lvl])}</b>${(c.escalations || []).length ? ' · ' + esc(c.escalations[c.escalations.length - 1].note) : ' · TAT overdue'}</div>` : ''}
         <div class="c-actions">${acts.join('')}</div>
       </div>
       <div class="p-detail c-detail">
@@ -337,23 +419,23 @@
             ${(c.visits || []).length ? `<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Engineer</th><th>Arrived</th><th>Left</th><th>Time on site</th><th>Outcome</th><th>Work done</th></tr></thead><tbody>${c.visits.map((v) => `<tr><td>${esc(v.engineerName)}</td><td>${esc(fmtDate(v.arrivedAt))}${v.lat ? ` <a href="https://maps.google.com/?q=${v.lat},${v.lng}" target="_blank" rel="noopener" title="Check-in position">📍</a>` : ''}</td><td>${v.leftAt ? esc(fmtDate(v.leftAt)) : '<b>On site</b>'}</td><td>${dur((v.leftAt ? ms(v.leftAt) : Date.now()) - ms(v.arrivedAt))}</td><td>${esc(v.outcome || '—')}</td><td>${esc(v.workDone || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="p-muted">No site visit yet.</p>'}
           </div>
           <div class="p-card"><div class="p-card-head"><h3>Photos <small>${(c.photos || []).length}</small></h3>
-            ${can.work || c.createdBy === me().id ? `<label class="p-btn sm">${icon('p-plus')}<span>Add photo</span><input type="file" accept="image/jpeg,image/png,image/webp" id="phFile" multiple hidden></label>` : ''}</div>
-            ${can.work || c.createdBy === me().id ? `<div class="p-form-row" style="margin-bottom:10px"><label>Stage<select id="phStage"><option value="before">Before work</option><option value="during" selected>During work</option><option value="after">After rectification</option></select></label><label>Caption<input id="phCap" placeholder="optional"></label></div>` : ''}
+            ${can.work || can.client || c.createdBy === me().id ? `<label class="p-btn sm">${icon('p-plus')}<span>Add photo</span><input type="file" accept="image/jpeg,image/png,image/webp" id="phFile" multiple hidden></label>` : ''}</div>
+            ${can.work || can.client || c.createdBy === me().id ? `<div class="p-form-row" style="margin-bottom:10px"><label>Stage<select id="phStage"><option value="before">Before work</option><option value="during" selected>During work</option><option value="after">After rectification</option></select></label><label>Caption<input id="phCap" placeholder="optional"></label></div>` : ''}
             <div class="c-photos">${(c.photos || []).map((p) => `<figure><a href="/api/complaints/${c.id}/photos/${p.id}" target="_blank" rel="noopener"><img loading="lazy" src="/api/complaints/${c.id}/photos/${p.id}" alt="${esc(p.caption || 'Site photo')}"></a><figcaption><b>${esc(p.stage)}</b> ${esc(p.caption || '')}<small>${esc(p.byName)} · ${esc(ago(p.at))}</small>${isAdmin() || p.by === me().id ? `<button class="c-x" data-delph="${p.id}" title="Remove">×</button>` : ''}</figcaption></figure>`).join('') || '<p class="p-muted">No photos yet.</p>'}</div>
           </div>
         </div>
         <div class="p-col">
-          <div class="p-card"><h3>Add note / follow-up</h3>
-            <form id="nForm" class="p-form"><textarea name="note" rows="3" placeholder="Call notes, update from site, customer conversation…"></textarea>
-              <div class="p-form-row"><label>Next follow-up<input type="datetime-local" name="followUpAt" value="${toLocal(c.followUpAt)}"></label>${can.work ? `<label>Planned visit<input type="datetime-local" name="plannedAt" value="${toLocal(c.plannedAt)}"></label>` : ''}</div>
+          <div class="p-card"><h3>${can.client ? 'Message the service desk' : 'Add note / follow-up'}</h3>
+            <form id="nForm" class="p-form"><textarea name="note" rows="3" placeholder="${can.client ? 'Any update or question about this complaint…' : 'Call notes, update from site, customer conversation…'}"></textarea>
+              <div class="p-form-row">${can.client ? '' : `<label>Next follow-up<input type="datetime-local" name="followUpAt" value="${toLocal(c.followUpAt)}"></label>`}${can.work ? `<label>Planned visit<input type="datetime-local" name="plannedAt" value="${toLocal(c.plannedAt)}"></label>` : ''}</div>
               ${can.work ? `<label class="p-block">Next action<input name="nextAction" value="${esc(c.nextAction || '')}"></label>` : ''}
-              <button class="p-btn p-btn-primary" type="submit">Save note</button></form>
+              <button class="p-btn p-btn-primary" type="submit">${can.client ? 'Send' : 'Save note'}</button></form>
           </div>
-          <div class="p-card"><h3>Time with each party <small>total ${dur(waitTotal)}</small></h3>
+          ${can.client ? '' : `<div class="p-card"><h3>Time with each party <small>total ${dur(waitTotal)}</small></h3>
             <div class="c-wait">${Object.entries(wait).filter(([, v]) => v > 0).map(([k, v]) => `<div><span style="--bc:${PARTY[k].color}">${PARTY[k].label}</span><div class="c-wbar"><i style="width:${Math.round((v / waitTotal) * 100)}%;background:${PARTY[k].color}"></i></div><b>${dur(v)}</b></div>`).join('')}</div>
             <details class="c-segs"><summary>Pending timeline</summary><ol>${(c.segments || []).map((s) => `<li><span class="c-party" style="--bc:${PARTY[s.party]?.color}">${PARTY[s.party]?.label || s.party}</span> ${esc(ST[s.status]?.label || s.status)}${s.holdReason ? ' — ' + esc(holdLabel(s.holdReason)) : ''}<small>${esc(fmtDate(s.from))} → ${s.to ? esc(fmtDate(s.to)) : 'now'} · ${dur((s.to ? ms(s.to) : Date.now()) - ms(s.from))}</small></li>`).join('')}</ol></details>
-          </div>
-          ${(c.escalations || []).length ? `<div class="p-card"><h3>Escalations</h3>${c.escalations.map((e) => `<div class="c-escrow l${e.level}"><b>${esc(ESC_LEVEL[e.level])}</b>${e.to ? ' → ' + esc(e.to) : ''}<p>${esc(e.note)}</p><small>${esc(e.byName)} · ${esc(fmtDate(e.at))}</small></div>`).join('')}</div>` : ''}
+          </div>`}
+          ${(c.escalations || []).length && !can.client ? `<div class="p-card"><h3>Escalations</h3>${c.escalations.map((e) => `<div class="c-escrow l${e.level}"><b>${esc(ESC_LEVEL[e.level])}</b>${e.to ? ' → ' + esc(e.to) : ''}<p>${esc(e.note)}</p><small>${esc(e.byName)} · ${esc(fmtDate(e.at))}</small></div>`).join('')}</div>` : ''}
           <div class="p-card"><h3>History <small>${(c.history || []).length} entries</small></h3><ol class="p-timeline c-hist">${[...(c.history || [])].reverse().map((h) => `<li class="h-${esc(h.action)}"><span class="dot"></span><div><b>${esc(ACTION[h.action] || h.action)}</b> <small>${esc(h.byName)} · ${esc(fmtDate(h.at))}</small>${h.note ? `<p>${esc(h.note)}</p>` : ''}</div></li>`).join('')}</ol></div>
         </div>
       </div>`;
@@ -397,10 +479,10 @@
           <label class="p-block">Parts used / replaced<input name="partsUsed" value="${esc(c.partsUsed || '')}" placeholder="e.g. 1 × RJ45 connector, 1 × 12V adapter"></label>
           <div class="p-form-row"><label>Tested by*<input name="testedBy" required value="${esc(c.testedBy || me().name)}"></label><label>Test result<input name="testResult" value="Working normally" ></label></div>
           <label class="p-block">Anything still open?<input name="pendingWork" value="${esc(c.pendingWork || '')}"></label>${note(false)}`, 'Mark resolved', (d, b) => act({ action: 'resolve', ...d }, b)),
-      close: () => form('Close complaint', `<label class="p-block">Confirmed by (customer)<input name="customerConfirmedBy" value="${esc(c.contactName || '')}"></label>
+      close: () => form(can.client ? 'Confirm the complaint is fixed' : 'Close complaint', `${can.client ? '' : `<label class="p-block">Confirmed by (customer)<input name="customerConfirmedBy" value="${esc(c.contactName || '')}"></label>`}
           <div class="p-block"><small>Customer rating</small><div class="c-stars">${[5, 4, 3, 2, 1].map((n) => `<input type="radio" name="rating" value="${n}" id="r${n}"><label for="r${n}" title="${n}">★</label>`).join('')}</div></div>
           <label class="p-block">Customer feedback<textarea name="feedback" rows="2"></textarea></label>`, 'Close complaint', (d, b) => act({ action: 'close', ...d }, b)),
-      reopen: () => form('Reopen complaint', note(true, 'Why is it being reopened?'), 'Reopen', (d, b) => act({ action: 'reopen', note: d.note }, b)),
+      reopen: () => form('Reopen complaint', note(true, can.client ? 'What is still not working?' : 'Why is it being reopened?'), 'Reopen', (d, b) => act({ action: 'reopen', note: d.note }, b)),
       cancel: () => form('Cancel complaint', note(true, 'e.g. Duplicate of CMP-26-0012 / registered by mistake'), 'Cancel complaint', (d, b) => act({ action: 'cancel', note: d.note }, b)),
       escalate: () => form('Escalate', `<label class="p-block">Level<select name="level">${[1, 2, 3].map((l) => `<option value="${l}" ${l === Math.min(3, lvl + 1) ? 'selected' : ''}>${ESC_LEVEL[l]}</option>`).join('')}</select></label><label class="p-block">Escalated to (name)<input name="to"></label>${note(true, 'What is blocking and what is needed')}`, 'Escalate', (d, b) => act({ action: 'escalate', ...d }, b)),
       priority: () => form('Change priority', `<label class="p-block">Priority<select name="priority">${opt(m.priorities, c.priority, (p) => m.priorityLabels[p])}</select></label>${note(false, 'Reason')}`, 'Save', (d, b) => act({ action: 'priority', ...d }, b)),
@@ -416,7 +498,7 @@
       ev.preventDefault();
       const d = Object.fromEntries(new FormData(ev.target));
       const body = { action: 'note', note: d.note };
-      if (d.followUpAt !== toLocal(c.followUpAt)) body.followUpAt = fromLocal(d.followUpAt);
+      if ('followUpAt' in d && d.followUpAt !== toLocal(c.followUpAt)) body.followUpAt = fromLocal(d.followUpAt);
       if ('plannedAt' in d && d.plannedAt !== toLocal(c.plannedAt)) body.plannedAt = fromLocal(d.plannedAt);
       if ('nextAction' in d && d.nextAction !== (c.nextAction || '')) body.nextAction = d.nextAction;
       if (!body.note && !('followUpAt' in body) && !('plannedAt' in body) && !('nextAction' in body)) { toast('Write a note first.', 'err'); return; }
@@ -461,7 +543,7 @@
 
   /* ---------------- dashboard ---------------- */
   async function viewDashboard() {
-    P.setTitle('Service dashboard');
+    P.setTitle(isClient() ? 'Overview' : 'Service dashboard');
     const [m, { complaints: all }] = await Promise.all([meta(true), P.api('/complaints')]);
     const open = all.filter((c) => OPEN.includes(c.status));
     const days = 30; const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - days + 1);
@@ -488,8 +570,8 @@
         <div class="p-card"><h3>TAT compliance by stage</h3><div class="p-chart sm"><canvas id="kTat"></canvas></div></div>
         <div class="p-card"><h3>Complaints by system</h3><div class="p-chart sm"><canvas id="kCat"></canvas></div></div>
       </div>
-      <div class="p-card"><div class="p-card-head"><h3>Engineers today</h3><a class="p-btn sm" href="#/reports?r=workload">Workload report</a></div>
-        <div class="c-eng-grid">${m.engineers.map((e) => { const mine = open.filter((c) => c.engineerId === e.id); return `<div class="c-eng"><span class="p-avatar">${esc(initials(e.name))}</span><div><b>${esc(e.name)}</b><small><span class="c-dot" style="--bc:${AVAIL[e.availability]?.[1]}"></span>${esc(AVAIL[e.availability]?.[0] || '')}</small></div><div class="c-eng-n"><b>${mine.length}</b><small>open</small></div><div class="c-eng-n"><b class="${mine.filter((c) => stagesOf(c).some((s) => s.state === 'overdue')).length ? 'p-warn' : ''}">${mine.filter((c) => stagesOf(c).some((s) => s.state === 'overdue')).length}</b><small>overdue</small></div></div>`; }).join('') || '<p class="p-muted">Create users with the <b>Field engineer</b> role under Team.</p>'}</div></div>`;
+      ${m.engineers.length && !isField() ? `<div class="p-card"><div class="p-card-head"><h3>Engineers today</h3><a class="p-btn sm" href="#/reports?r=workload">Workload report</a></div>
+        <div class="c-eng-grid">${m.engineers.map((e) => { const mine = open.filter((c) => c.engineerId === e.id); return `<div class="c-eng"><span class="p-avatar">${esc(initials(e.name))}</span><div><b>${esc(e.name)}</b><small><span class="c-dot" style="--bc:${AVAIL[e.availability]?.[1]}"></span>${esc(AVAIL[e.availability]?.[0] || '')}</small></div><div class="c-eng-n"><b>${mine.length}</b><small>open</small></div><div class="c-eng-n"><b class="${mine.filter((c) => stagesOf(c).some((s) => s.state === 'overdue')).length ? 'p-warn' : ''}">${mine.filter((c) => stagesOf(c).some((s) => s.state === 'overdue')).length}</b><small>overdue</small></div></div>`; }).join('')}</div></div>` : ''}`;
     if (!window.Chart) return;
     P.chartDefaults();
     const pk = Object.keys(PARTY);
@@ -516,20 +598,21 @@
     P.setTitle('MIS reports');
     const [m, { complaints: all }] = await Promise.all([meta(true), P.api('/complaints')]);
     const params = new URLSearchParams(location.hash.split('?')[1] || '');
-    const r = REPORTS.find((x) => x[0] === params.get('r')) || REPORTS[0];
+    const reports = isClient() ? REPORTS.filter((x) => ['pending', 'customer', 'tat', 'repeat'].includes(x[0])) : REPORTS;
+    const r = reports.find((x) => x[0] === params.get('r')) || reports[0];
     const today = new Date(); const first = new Date(today.getFullYear(), today.getMonth(), 1);
     const dstr = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     const from = params.get('from') || dstr(first); const to = params.get('to') || dstr(today);
     const customers = [...new Set(all.map((c) => c.customer))].sort();
     P.view.innerHTML = `
-      <div class="c-rtabs no-print">${REPORTS.map(([k, l]) => `<a href="#/reports?r=${k}&from=${from}&to=${to}" class="${k === r[0] ? 'on' : ''}">${l}</a>`).join('')}</div>
+      <div class="c-rtabs no-print">${reports.map(([k, l]) => `<a href="#/reports?r=${k}&from=${from}&to=${to}" class="${k === r[0] ? 'on' : ''}">${l}</a>`).join('')}</div>
       <div class="p-card c-report">
         <div class="c-rhead"><div><h2>${esc(r[1])}</h2><p class="p-muted">${esc(r[2])}</p><p class="c-print-only">Motamax India Pvt. Ltd. · generated ${esc(fmtDate(new Date().toISOString()))} by ${esc(me().name)}</p></div>
           <div class="c-rbtns no-print"><button class="p-btn" id="rCsv">${icon('p-download')}<span>CSV / Excel</span></button><button class="p-btn" id="rPrint">Print / PDF</button></div></div>
         <div class="p-filters c-filters no-print">
           ${r[0] === 'pending' ? '<span class="p-muted">As of now · all open complaints</span>' : `<label>From<input type="date" id="rFrom" value="${from}"></label><label>To<input type="date" id="rTo" value="${to}"></label>`}
-          <select id="rCust"><option value="">All customers</option>${opt(customers, params.get('cust') || '')}</select>
-          <select id="rEng"><option value="">All engineers</option>${m.engineers.map((e) => `<option value="${e.id}" ${params.get('eng') === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+          ${customers.length > 1 ? `<select id="rCust"><option value="">All customers</option>${opt(customers, params.get('cust') || '')}</select>` : ''}
+          ${isField() ? '' : `<select id="rEng"><option value="">All engineers</option>${m.engineers.map((e) => `<option value="${e.id}" ${params.get('eng') === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>`}
           <select id="rCat"><option value="">All systems</option>${opt(m.categories, params.get('cat') || '')}</select>
         </div>
         <p class="c-print-only">${r[0] === 'pending' ? 'As of now' : `Period ${esc(from)} to ${esc(to)}`}${params.get('cust') ? ' · ' + esc(params.get('cust')) : ''}</p>
@@ -537,7 +620,7 @@
       </div>`;
     const go = () => {
       const q = new URLSearchParams({ r: r[0], from: $('#rFrom')?.value || from, to: $('#rTo')?.value || to });
-      for (const [k, s] of [['cust', '#rCust'], ['eng', '#rEng'], ['cat', '#rCat']]) if ($(s).value) q.set(k, $(s).value);
+      for (const [k, s] of [['cust', '#rCust'], ['eng', '#rEng'], ['cat', '#rCat']]) if ($(s)?.value) q.set(k, $(s).value);
       location.hash = '#/reports?' + q;
     };
     ['#rFrom', '#rTo', '#rCust', '#rEng', '#rCat'].forEach((s) => $(s)?.addEventListener('change', go));
@@ -661,23 +744,78 @@
   /* ---------------- SLA / settings ---------------- */
   async function viewSettings() {
     P.setTitle('Complaint settings');
-    const m = await meta(true);
+    const [m, mail] = await Promise.all([meta(true), P.api('/complaints/mail')]);
+    const st = m.notify || {};
     const L = { response: 'Response (acknowledge)', attend: 'Attendance (reach site)', restore: 'Restoration', resolve: 'Resolution' };
-    P.view.innerHTML = `<div class="p-card" style="max-width:900px"><h3>TAT / SLA targets <small>hours from the time the customer reported the fault</small></h3>
-      <form id="sForm" class="p-form"><div class="p-table-wrap"><table class="p-table"><thead><tr><th>Priority</th>${Object.values(L).map((l) => `<th>${l}</th>`).join('')}</tr></thead><tbody>
-      ${m.priorities.map((p) => `<tr><td>${pBadge(p)} ${esc(m.priorityLabels[p].split('·')[1] || '')}</td>${Object.keys(L).map((k) => `<td><input type="number" step="0.25" min="0.25" name="${p}.${k}" value="${m.sla[p][k]}" style="width:90px"></td>`).join('')}</tr>`).join('')}
-      </tbody></table></div>
-      <div class="p-form-row"><label>Repeat-fault window (days)<input type="number" name="repeatDays" min="7" max="365" value="${m.repeatDays}"></label>
-        <label class="p-check" style="align-self:end"><input type="checkbox" name="pauseOnCustomer" ${m.pauseOnCustomer ? 'checked' : ''}> Pause the TAT clock while pending with the customer</label></div>
-      <label class="p-block">Systems / categories (one per line)<textarea name="categories" rows="8">${esc(m.categories.join('\n'))}</textarea></label>
-      <p class="p-hint">Escalation is automatic: a stage that runs past its target escalates to <b>L1</b>; 50 % past target to <b>L2</b>; 100 % past target to <b>L3</b>. Anyone can also escalate manually from a complaint.</p>
-      <button class="p-btn p-btn-primary" type="submit">Save settings</button></form></div>`;
-    $('#sForm').addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const f = ev.target; const sla = {};
+    const ev = st.mailEvents || { registered: true, assigned: true, resolved: true, closed: true };
+    const typeRow = (t = { id: '', name: '', category: m.categories[0], priority: 'P3', common: false }) => `<tr data-id="${esc(t.id)}"><td><input name="tname" value="${esc(t.name)}" placeholder="e.g. Camera not working"></td>
+      <td><select name="tcat">${opt(m.categories.includes(t.category) ? m.categories : [...m.categories, t.category], t.category)}</select></td>
+      <td><select name="tpri">${opt(m.priorities, t.priority, (p) => m.priorityLabels[p])}</select></td>
+      <td style="text-align:center"><input type="checkbox" name="tcommon" ${t.common ? 'checked' : ''}></td><td><button type="button" class="c-x" data-deltype title="Remove">×</button></td></tr>`;
+    P.view.innerHTML = `
+      <div class="c-rtabs"><a href="#cs-types" class="on">Complaint types</a><a href="#cs-mail">Email notifications</a><a href="#cs-tat">TAT / SLA</a></div>
+      <form id="sForm" class="p-form">
+      <div class="p-card" id="cs-types" style="max-width:1000px"><div class="p-card-head"><h3>Complaint types <small>shown to clients when they register a complaint — ticked ones appear at the top as the most common</small></h3><span class="p-badge" id="tCommonN" style="--bc:#1A9BD7"></span></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Complaint type</th><th>System / category</th><th>Default priority (TAT)</th><th>Most common</th><th></th></tr></thead><tbody id="tRows">${m.types.map(typeRow).join('')}</tbody></table></div>
+        <button type="button" class="p-btn sm" id="addType" style="margin-top:10px">${icon('p-plus')}<span>Add type</span></button>
+      </div>
+      <div class="p-card" id="cs-mail" style="max-width:1000px"><h3>Email notifications <small>sent automatically to each person individually</small></h3>
+        <div class="c-checks">${[['registered', 'Complaint registered'], ['assigned', 'Engineer assigned'], ['resolved', 'Complaint resolved'], ['closed', 'Complaint closed']].map(([k, l]) => `<label class="p-check"><input type="checkbox" name="ev_${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+        <div class="c-checks" style="margin-top:8px"><label class="p-check"><input type="checkbox" name="mailClient" ${st.mailClient !== false ? 'checked' : ''}> Email the client (login email, CC emails and the complaint's contact email)</label>
+          <label class="p-check"><input type="checkbox" name="mailEngineer" ${st.mailEngineer !== false ? 'checked' : ''}> Email the assigned engineer</label></div>
+        <label class="p-block">Service desk copy <small>(optional, comma separated — gets a short copy of every event)</small><input name="mailDesk" value="${esc(st.mailDesk || '')}" placeholder="e.g. service@motamaxindia.com"></label>
+      </div>
+      <div class="p-card" id="cs-tat" style="max-width:1000px"><h3>TAT / SLA targets <small>hours from the time the customer reported the fault</small></h3>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Priority</th>${Object.values(L).map((l) => `<th>${l}</th>`).join('')}</tr></thead><tbody>
+        ${m.priorities.map((p) => `<tr><td>${pBadge(p)} ${esc(m.priorityLabels[p].split('·')[1] || '')}</td>${Object.keys(L).map((k) => `<td><input type="number" step="0.25" min="0.25" name="${p}.${k}" value="${m.sla[p][k]}" style="width:90px"></td>`).join('')}</tr>`).join('')}
+        </tbody></table></div>
+        <div class="p-form-row"><label>Repeat-fault window (days)<input type="number" name="repeatDays" min="7" max="365" value="${m.repeatDays}"></label>
+          <label class="p-check" style="align-self:end"><input type="checkbox" name="pauseOnCustomer" ${m.pauseOnCustomer ? 'checked' : ''}> Pause the TAT clock while pending with the customer</label></div>
+        <label class="p-block">Systems / categories (one per line)<textarea name="categories" rows="6">${esc(m.categories.join('\n'))}</textarea></label>
+        <p class="p-hint">Escalation is automatic: a stage that runs past its target escalates to <b>L1</b>; 50 % past target to <b>L2</b>; 100 % past target to <b>L3</b>.</p>
+      </div>
+      <div class="c-sticky-save"><button class="p-btn p-btn-primary" type="submit">Save settings</button></div>
+      </form>
+      <div class="p-card" style="max-width:1000px"><h3>Complaint mailbox <small>${mail.configured ? '<span class="p-badge" style="--bc:#22B45A">Ready</span>' : '<span class="p-badge" style="--bc:#FF9F0A">Enter the mailbox password to start sending</span>'}</small></h3>
+        <p class="p-muted">Complaint emails and password-reset links are sent from this GoDaddy mailbox. A copy is saved in its Sent folder. If it is not set up, the enquiry mailbox (Mail settings) is used instead.</p>
+        <form id="mForm" class="p-form">
+          <div class="p-form-row three"><label>Mailbox (username)<input name="user" value="${esc(mail.smtp.user)}"></label><label>From name<input name="fromName" value="${esc(mail.smtp.fromName)}"></label>
+            <label>Password ${mail.smtp.hasPassword ? '<small>(saved — leave empty to keep)</small>' : ''}<input name="pass" type="password" autocomplete="new-password"></label></div>
+          <div class="p-form-row three"><label>Outgoing SMTP server<input name="host" value="${esc(mail.smtp.host)}"></label><label>SMTP port<input name="port" type="number" value="${mail.smtp.port}"></label>
+            <label class="p-check" style="align-self:end"><input type="checkbox" name="secure" ${mail.smtp.secure ? 'checked' : ''}> SSL (port 465)</label></div>
+          <div class="p-form-row three"><label>Incoming IMAP server<input name="ihost" value="${esc(mail.imap.host)}"></label><label>IMAP port<input name="iport" type="number" value="${mail.imap.port}"></label>
+            <label class="p-check" style="align-self:end"><input type="checkbox" name="ienabled" ${mail.imap.enabled ? 'checked' : ''}> Save a copy in Sent</label></div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="p-btn p-btn-primary" type="submit">Save mailbox</button><input id="mTo" type="email" placeholder="Send test to…" value="${esc(me().email || '')}" style="max-width:260px"><button class="p-btn" type="button" id="mTest">Send test email</button></div>
+        </form>
+      </div>`;
+    const countCommon = () => { $('#tCommonN').textContent = `${$$('#tRows [name=tcommon]:checked').length} most common · ${$$('#tRows tr').length} types`; };
+    const bindRows = () => { $$('[data-deltype]').forEach((b) => { b.onclick = () => { b.closest('tr').remove(); countCommon(); }; }); $$('#tRows [name=tcommon]').forEach((x) => { x.onchange = countCommon; }); countCommon(); };
+    bindRows();
+    $('#addType').addEventListener('click', () => { $('#tRows').insertAdjacentHTML('beforeend', typeRow()); bindRows(); $('#tRows tr:last-child input').focus(); });
+    $$('.c-rtabs a').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); $(a.getAttribute('href')).scrollIntoView({ behavior: 'smooth' }); }));
+    $('#sForm').addEventListener('submit', async (ev2) => {
+      ev2.preventDefault();
+      const f = ev2.target; const sla = {};
       for (const p of m.priorities) { sla[p] = {}; for (const k of Object.keys(L)) sla[p][k] = Number(f[`${p}.${k}`].value); }
-      try { await P.api('/complaints/settings', { method: 'PUT', body: { sla, repeatDays: Number(f.repeatDays.value), pauseOnCustomer: f.pauseOnCustomer.checked, categories: f.categories.value.split('\n').map((x) => x.trim()).filter(Boolean) } }); await meta(true); toast('Settings saved'); }
+      const types = $$('#tRows tr').map((tr) => ({ id: tr.dataset.id, name: $('[name=tname]', tr).value.trim(), category: $('[name=tcat]', tr).value, priority: $('[name=tpri]', tr).value, common: $('[name=tcommon]', tr).checked })).filter((t) => t.name);
+      const body = { sla, repeatDays: Number(f.repeatDays.value), pauseOnCustomer: f.pauseOnCustomer.checked, categories: f.categories.value.split('\n').map((x) => x.trim()).filter(Boolean),
+        types, mailEvents: Object.fromEntries(['registered', 'assigned', 'resolved', 'closed'].map((k) => [k, f['ev_' + k].checked])), mailClient: f.mailClient.checked, mailEngineer: f.mailEngineer.checked, mailDesk: f.mailDesk.value };
+      try { await P.api('/complaints/settings', { method: 'PUT', body }); await meta(true); toast('Settings saved'); P.route(); }
       catch (err) { toast(err.message, 'err'); }
+    });
+    const mailBody = (f) => ({ smtp: { user: f.user.value.trim(), fromName: f.fromName.value, fromEmail: f.user.value.trim(), host: f.host.value.trim(), port: Number(f.port.value), secure: f.secure.checked, ...(f.pass.value ? { pass: f.pass.value } : {}) },
+      imap: { enabled: f.ienabled.checked, host: f.ihost.value.trim(), port: Number(f.iport.value), secure: true, sentFolder: 'Sent' } });
+    $('#mForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await P.api('/complaints/mail', { method: 'PUT', body: mailBody(e.target) }); toast('Mailbox saved'); P.route(); } catch (err) { toast(err.message, 'err'); }
+    });
+    $('#mTest').addEventListener('click', async (e) => {
+      busy(e.target, true);
+      try {
+        const r = await P.api('/complaints/mail/test', { method: 'POST', body: { to: $('#mTo').value } });
+        toast(r.sentTo ? `Test email sent to ${r.sentTo}${r.savedToSent ? ' · copy saved in Sent' : r.imapError ? ' · Sent copy failed: ' + r.imapError : ''}` : 'Connection OK');
+      } catch (err) { toast(err.message, 'err'); }
+      busy(e.target, false);
     });
   }
 
@@ -695,8 +833,8 @@
     route(name, arg) {
       if (name === 'complaints') return viewList();
       if (name === 'complaint') return viewDetail(arg);
-      if (name === 'cdash') return isDesk() ? viewDashboard() : (location.hash = '#/complaints');
-      if (name === 'reports') return isDesk() ? viewReports() : (location.hash = '#/complaints');
+      if (name === 'cdash') return viewDashboard();
+      if (name === 'reports') return viewReports();
       if (name === 'csettings') return isAdmin() ? viewSettings() : (location.hash = '#/complaints');
       return null;
     },

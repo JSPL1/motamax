@@ -9,6 +9,7 @@
  *      ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_NAME (creates the first admin when no users exist).
  */
 const path = require('path');
+const crypto = require('crypto');
 const fs = require('fs');
 
 // minimal .env loader for local runs (no dependency)
@@ -36,7 +37,13 @@ const COOKIE = 'mmx_session';
 
 const STATUSES = ['new', 'contacted', 'follow_up', 'site_visit', 'quoted', 'won', 'lost'];
 const CLOSED = new Set(['won', 'lost']);
-const ROLES = ['admin', 'telecaller', 'engineer'];
+const ROLES = ['admin', 'telecaller', 'engineer', 'client'];
+const FIELD_ROLES = ['engineer', 'client']; // use only the Complaints module
+// extra profile fields for clients and engineers (all optional): name -> max length
+const PROFILE = { company: 160, designation: 80, altPhone: 40, address: 300, city: 80, state: 80, pincode: 12, gstin: 20, employeeCode: 40, area: 160, contract: 60, contractFrom: 10, contractTo: 10, ccEmails: 400 };
+const PROFILE_MULTI = { sites: 1500, notes: 1500 };
+const RESET_TTL_H = 48;
+let BASE_URL = 'http://localhost:' + (Number(process.env.PORT) || 5510) + '/';
 const TYPES = {
   quote: 'Request a quotation', survey: 'Free site survey', callback: 'Call-back request',
   support: 'AMC / service support', brochure: 'Brochure request', partner: 'Vendor / partner', general: 'General enquiry',
@@ -57,7 +64,7 @@ app.use((req, res, next) => {
 });
 
 /* ---------------- static website (whitelist) ---------------- */
-const PAGES = new Set(['index', 'about', 'services', 'solutions', 'maxtap', 'industries', 'stories', 'clients', 'work', 'contact', 'login']);
+const PAGES = new Set(['index', 'about', 'services', 'solutions', 'maxtap', 'industries', 'stories', 'clients', 'work', 'contact', 'login', 'reset']);
 // admin-uploaded replacement images / brochure are served in place of the originals
 app.use(media.serveOverrides);
 app.use('/assets', express.static(path.join(ROOT, 'assets'), { maxAge: 0, etag: true }));
@@ -70,6 +77,7 @@ app.get('/:page.html', (req, res, next) => (PAGES.has(req.params.page) ? res.sen
 app.get('/brochure', (req, res) => res.redirect('/assets/Motamax-Company-Profile.pdf'));
 
 /* ---------------- api plumbing ---------------- */
+app.use('/api', (req, res, next) => { BASE_URL = `${req.protocol}://${req.get('host')}/`; next(); });
 app.use('/api', express.json({ limit: '64kb' }));
 
 // CSRF guard: state-changing API calls must be JSON and same-origin
@@ -109,9 +117,28 @@ const requireUser = wrap(async (req, res, next) => {
   req.user = u; next();
 });
 // Enquiry CRM: admins and tele-callers (field engineers only use the Complaints module)
-const requireCrm = (req, res, next) => (req.user?.role === 'engineer' ? next(fail(403, 'Field engineers use the Complaints module.')) : next());
+const requireCrm = (req, res, next) => (FIELD_ROLES.includes(req.user?.role) ? next(fail(403, 'Field engineers and clients use the Complaints module.')) : next());
 const requireAdmin = (req, res, next) => (req.user?.role === 'admin' ? next() : next(fail(403, 'Admins only')));
-const publicUser = (u) => ({ id: u.id, name: u.name, username: u.username || '', email: u.email || '', suspendedAt: u.suspendedAt || null, phone: u.phone || '', role: u.role, active: u.active, superAdmin: Boolean(u.superAdmin), availability: u.availability || 'available', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt || null });
+const publicUser = (u) => ({ id: u.id, name: u.name, username: u.username || '', email: u.email || '', suspendedAt: u.suspendedAt || null, phone: u.phone || '', role: u.role, active: u.active, superAdmin: Boolean(u.superAdmin), availability: u.availability || 'available', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt || null,
+  owner: Boolean(u.owner), ...Object.fromEntries([...Object.keys(PROFILE), ...Object.keys(PROFILE_MULTI)].map((k) => [k, u[k] || ''])), fixedEngineerIds: u.fixedEngineerIds || [], skills: u.skills || [] });
+async function profileFrom(b) {
+  const out = {};
+  for (const [k, n] of Object.entries(PROFILE)) if (k in b) out[k] = clean(b[k], n);
+  for (const [k, n] of Object.entries(PROFILE_MULTI)) if (k in b) out[k] = cleanMultiline(b[k], n);
+  if ('ccEmails' in out) {
+    const lst = out.ccEmails.replace(/;/g, ',').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+    if (!lst.every(isEmail)) throw fail(400, 'CC emails: enter valid addresses separated by commas.');
+    out.ccEmails = lst.join(', ');
+  }
+  for (const k of ['contractFrom', 'contractTo']) if (out[k] && !/^\d{4}-\d{2}-\d{2}$/.test(out[k])) throw fail(400, 'Contract dates: use the date picker.');
+  if (out.gstin) { out.gstin = out.gstin.toUpperCase(); if (!/^[0-9A-Z]{15}$/.test(out.gstin)) throw fail(400, 'GSTIN must be 15 letters / digits.'); }
+  if ('fixedEngineerIds' in b) {
+    const engs = new Set((await store.all('users')).filter((x) => ['engineer', 'admin'].includes(x.role)).map((x) => x.id));
+    out.fixedEngineerIds = [...new Set((b.fixedEngineerIds || []).map(String))].slice(0, 5).filter((x) => engs.has(x));
+  }
+  if ('skills' in b) out.skills = (b.skills || []).map((x) => clean(x, 80)).slice(0, 30);
+  return out;
+}
 
 /* simple in-memory rate limiter */
 function limiter(max, windowMs) {
@@ -214,6 +241,37 @@ app.post('/api/auth/password', requireUser, wrap(async (req, res) => {
   if (String(next || '').length < 8) throw fail(400, 'New password must be at least 8 characters.');
   await store.update('users', req.user.id, (d) => { d.passHash = sec.hashPassword(next); return d; });
   res.json({ ok: true });
+}));
+const tokenHash = (t) => crypto.createHash('sha256').update('mmx-reset:' + String(t)).digest('hex');
+/* One-time reset link (48 h), emailed to the user. Returns { sent, link }; the link goes back to admins only when email fails. */
+async function sendResetLink(target, actorName) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const exp = new Date(Date.now() + RESET_TTL_H * 3600000).toISOString();
+  await store.update('users', target.id, (d) => ({ ...d, resetHash: tokenHash(token), resetExp: exp }));
+  const link = `${BASE_URL}reset.html?t=${token}`;
+  if (!target.email) return { sent: false, link };
+  const key = mailer.isConfigured(await mailer.loadSettings(store, 'mail-complaints')) ? 'mail-complaints' : 'mail';
+  if (!mailer.isConfigured(await mailer.loadSettings(store, key))) return { sent: false, link };
+  const text = `Dear ${target.name},\n\nA password reset was requested for your Motamax portal account${actorName ? ' by ' + actorName : ''}.\n\n`
+    + `Set a new password here (the link works once and expires in ${RESET_TTL_H} hours):\n${link}\n\nYour login: ${target.username || target.email}\n\nIf you did not ask for this, you can ignore this email.\n\nMotamax Service Desk`;
+  try { await mailer.send(store, { to: target.email, subject: 'Reset your Motamax portal password', text, key }); return { sent: true, link }; }
+  catch (e) { console.warn('[mail] reset email failed:', e.message); return { sent: false, link }; }
+}
+app.post('/api/auth/forgot', limiter(5, 15 * 60 * 1000), wrap(async (req, res) => {
+  const login = clean(req.body?.login, 160).toLowerCase();
+  const u = login && (await store.all('users')).find((x) => x.email === login || x.username === login);
+  if (u && u.active && u.email) await sendResetLink(u);
+  // same answer either way, so the form does not reveal which accounts exist
+  res.json({ ok: true });
+}));
+app.post('/api/auth/reset', limiter(10, 15 * 60 * 1000), wrap(async (req, res) => {
+  const t = String(req.body?.token || ''); const pw = String(req.body?.password || '');
+  if (pw.length < 8) throw fail(400, 'Password must be at least 8 characters.');
+  const hsh = tokenHash(t);
+  const u = t && (await store.all('users')).find((x) => x.resetHash && x.resetHash.length === hsh.length && crypto.timingSafeEqual(Buffer.from(x.resetHash), Buffer.from(hsh)));
+  if (!u || !u.active || new Date(u.resetExp) < new Date()) throw fail(400, 'This reset link is invalid or has expired. Ask your administrator for a new one.');
+  await store.update('users', u.id, (d) => ({ ...d, passHash: sec.hashPassword(pw), resetHash: null, resetExp: null }));
+  res.json({ ok: true, login: u.username || u.email });
 }));
 
 /* ---------------- enquiries (staff) ---------------- */
@@ -405,13 +463,15 @@ app.get('/api/meta', requireUser, requireCrm, (req, res) => res.json({ statuses:
 app.get('/api/users', requireUser, wrap(async (req, res) => {
   const users = (await store.all('users')).sort((a, b) => a.name.localeCompare(b.name));
   // telecallers see only names (for display); admins get full records
+  if (req.user.role === 'client') return res.json({ users: [] });
   res.json({ users: req.user.role === 'admin' ? users.map(publicUser) : users.filter((u) => u.active).map((u) => ({ id: u.id, name: u.name, role: u.role })) });
 }));
-// Super admin: anyone. Admin: tele-callers and field engineers. The super admin account can only be managed by itself.
+// Super admins: anyone except the owner account (from the environment), which only manages itself.
+// Admins: tele-callers, field engineers and clients.
 const canManage = (actor, target) => {
-  if (target.superAdmin) return actor.id === target.id;
+  if (target.owner || (target.superAdmin && !actor.superAdmin)) return actor.id === target.id;
   if (actor.superAdmin) return true;
-  return ['telecaller', 'engineer'].includes(target.role) || actor.id === target.id;
+  return ['telecaller', 'engineer', 'client'].includes(target.role) || actor.id === target.id;
 };
 async function releaseOpenEnquiries(userDoc, actor, reason) {
   let released = 0;
@@ -440,7 +500,9 @@ app.post('/api/users', requireUser, requireAdmin, wrap(async (req, res) => {
   const all = await store.all('users');
   if (username && all.some((u) => u.username === username || u.email === username)) throw fail(409, 'This username is already taken.');
   if (email && all.some((u) => u.email === email || u.username === email)) throw fail(409, 'A user with this email already exists.');
-  const u = { id: sec.newId(), name: clean(b.name, 120), username, email, phone: clean(b.phone, 40), role: ROLES.includes(b.role) ? b.role : 'telecaller', active: true, passHash: sec.hashPassword(b.password), createdAt: now() };
+  const role = ROLES.includes(b.role) ? b.role : 'telecaller';
+  if (role === 'client' && !clean(b.company)) throw fail(400, 'Company name is required for a client.');
+  const u = { id: sec.newId(), name: clean(b.name, 120), username, email, phone: clean(b.phone, 40), role, active: true, passHash: sec.hashPassword(b.password), createdAt: now(), createdBy: req.user.name, ...(await profileFrom(b)) };
   await store.insert('users', u);
   res.status(201).json({ user: publicUser(u) });
 }));
@@ -453,6 +515,12 @@ app.patch('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => 
   if (req.params.id === req.user.id && (b.active === false || (b.role && b.role !== 'admin'))) throw fail(400, 'You cannot deactivate or demote your own account.');
   if (b.role === 'admin' && target.role !== 'admin' && !req.user.superAdmin) throw fail(403, 'Only the super admin can make someone an admin.');
   if (b.password !== undefined && String(b.password).length < 8) throw fail(400, 'Password must be at least 8 characters.');
+  if ('superAdmin' in b) {
+    if (!req.user.superAdmin) throw fail(403, 'Only a super admin can grant super admin.');
+    if (target.owner || target.id === req.user.id) throw fail(400, 'This account keeps its super admin rights.');
+    if (b.superAdmin && target.role !== 'admin' && b.role !== 'admin') throw fail(400, 'Only admins can be made super admin.');
+  }
+  const prof = await profileFrom(b);
   const lc = (v) => clean(v, 160).toLowerCase();
   if (b.email && !isEmail(lc(b.email))) throw fail(400, 'Please enter a valid email address.');
   if (b.username && !isUsername(cleanUsername(b.username))) throw fail(400, 'Username: 3-32 characters, letters, numbers, dot, dash or underscore.');
@@ -472,6 +540,9 @@ app.patch('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => 
       u.suspendedBy = b.active ? null : req.user.name;
     }
     if (b.password) u.passHash = sec.hashPassword(b.password);
+    Object.assign(u, prof);
+    if ('superAdmin' in b && !u.owner) u.superAdmin = Boolean(b.superAdmin) && u.role === 'admin';
+    if (u.role !== 'admin') u.superAdmin = false;
     return u;
   });
   if (!doc) throw fail(400, 'The user would be left without a username or email.');
@@ -482,10 +553,18 @@ app.delete('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) =>
   if (!req.user.superAdmin) throw fail(403, 'Only the super admin can delete users.');
   const target = await store.get('users', req.params.id);
   if (!target) throw fail(404, 'User not found');
-  if (target.superAdmin || target.id === req.user.id) throw fail(400, 'The super admin account cannot be deleted.');
+  if (target.superAdmin || target.id === req.user.id) throw fail(400, 'A super admin cannot be deleted. Remove the super admin rights first.');
   const released = await releaseOpenEnquiries(target, req.user, 'was deleted');
   await store.remove('users', target.id);
   res.json({ ok: true, released });
+}));
+app.post('/api/users/:id/reset-link', requireUser, requireAdmin, wrap(async (req, res) => {
+  const target = await store.get('users', req.params.id);
+  if (!target) throw fail(404, 'User not found');
+  if (!canManage(req.user, target)) throw fail(403, 'You cannot manage this account.');
+  if (!target.active) throw fail(400, 'Reactivate the account first.');
+  const { sent, link } = await sendResetLink(target, req.user.name);
+  res.json({ ok: true, sent, to: sent ? target.email : null, link: sent ? null : link });
 }));
 
 /* ---------------- site settings (loader, badges) + visitor counter ---------------- */
@@ -679,30 +758,73 @@ app.post('/api/settings/mail/test', requireUser, requireAdmin, wrap(async (req, 
 }));
 
 /* ---------------- complaints (service tickets) ---------------- */
-async function notifyAssignment(c, engineer, actor, host) {
-  if (!engineer || !engineer.email || engineer.id === actor.id) return;
-  const s = await mailer.loadSettings(store);
-  if (!mailer.isConfigured(s)) return;
-  const text = `Dear ${engineer.name},
+/* complaint mailbox (maxtap@) */
+app.get('/api/complaints/mail', requireUser, requireAdmin, wrap(async (req, res) => res.json(mailer.publicSettings(await mailer.loadSettings(store, 'mail-complaints')))));
+app.put('/api/complaints/mail', requireUser, requireAdmin, wrap(async (req, res) => res.json(mailer.publicSettings(await mailer.saveSettings(store, req.body || {}, 'mail-complaints')))));
+app.post('/api/complaints/mail/test', requireUser, requireAdmin, wrap(async (req, res) => {
+  try {
+    const v = await mailer.verify(store, 'mail-complaints');
+    const to = clean(req.body?.to || req.user.email, 160);
+    const sent = isEmail(to) ? await mailer.send(store, { to, subject: 'Motamax service desk — test email', text: 'This is a test email from the Motamax complaint system.\n\nComplaint notifications will be sent from this mailbox.', key: 'mail-complaints' }) : null;
+    res.json({ ok: true, ...v, sentTo: sent ? to : null, savedToSent: sent?.savedToSent || false, imapError: sent?.imapError || null });
+  } catch (e) { throw fail(e.status || 502, e.message); }
+}));
 
-Complaint ${c.ref} has been assigned to you by ${actor.name}.
-
-`
-    + `Customer: ${c.customer}${c.site ? ' — ' + c.site : ''}
-Priority: ${c.priority}
-System: ${c.category || ''} ${c.assetName || ''}
-Fault: ${c.title}
-`
-    + `Contact: ${c.contactName || ''} ${c.contactPhone || ''}
-
-Please acknowledge and plan the visit in the portal (Complaints → ${c.ref}).
-
-Motamax Service Desk`;
-  await mailer.send(store, { to: engineer.email, subject: `Complaint ${c.ref} assigned to you — ${c.customer}`, text });
+let CX = null; // complaints module exports (labels, SLA, date format)
+async function complaintMailMessages(event, c, actor, cfg, link) {
+  const sla = ((await store.get('settings', 'complaints'))?.sla || {})[c.priority] || CX.DEFAULT_SLA[c.priority];
+  const pri = CX.PRIORITY_LABEL[c.priority] || c.priority;
+  const users = Object.fromEntries((await store.all('users')).map((x) => [x.id, x]));
+  const client = c.clientId ? users[c.clientId] : null;
+  const eng = c.engineerId ? users[c.engineerId] : null;
+  const facts = `Complaint no.: ${c.ref}\nComplaint: ${c.type || c.title}\n${c.type && c.title !== c.type ? `Details: ${c.title}\n` : ''}`
+    + `Customer: ${c.customer}${c.site ? ' — ' + c.site : ''}\nSystem: ${c.category || ''} ${c.assetName || ''}\nPriority: ${pri}\n`;
+  const engLine = eng ? `${eng.name}${eng.phone ? ' · ' + eng.phone : ''}` : '';
+  const clientTxt = {
+    registered: [`Complaint ${c.ref} registered`, `Your complaint has been registered.\n\n${facts}Registered: ${CX.fmtIst(c.reportedAt)}\n\nOur target: response within ${sla.response} h and resolution within ${sla.resolve} h.\nWe will share the engineer details as soon as one is assigned.`],
+    assigned: [`Engineer assigned to complaint ${c.ref}`, `An engineer has been assigned to your complaint.\n\n${facts}Engineer: ${engLine}\n${c.plannedAt ? `Planned visit: ${CX.fmtIst(c.plannedAt)}\n` : ''}`],
+    resolved: [`Complaint ${c.ref} resolved`, `Your complaint has been resolved.\n\n${facts}Action taken: ${c.actionTaken || ''}\nResolved: ${CX.fmtIst(c.resolvedAt)}\n\nPlease confirm in the portal (Confirm & close) or reply to this email if the problem is not fixed.`],
+    closed: [`Complaint ${c.ref} closed`, `Your complaint has been closed. Thank you for confirming.\n\n${facts}${c.rating ? `Rating: ${c.rating}/5\n` : ''}`],
+  }[event];
+  const engTxt = {
+    assigned: [`Complaint ${c.ref} assigned to you — ${c.customer}`, `Complaint ${c.ref} has been assigned to you by ${actor.name}.\n\n${facts}Contact: ${c.contactName || ''} ${c.contactPhone || ''}\nAddress: ${c.address || ''}\nDescription: ${c.description || '—'}\n\nPlease acknowledge and plan the visit.`],
+    resolved: [`Complaint ${c.ref} marked resolved`, `Complaint ${c.ref} was marked resolved by ${actor.name}.\n\n${facts}`],
+    closed: [`Complaint ${c.ref} closed`, `Complaint ${c.ref} has been closed by ${actor.name}.\n\n${facts}${c.rating ? `Customer rating: ${c.rating}/5\n` : ''}`],
+  }[event];
+  const out = []; const seen = new Set();
+  const add = (to, name, subj, txt) => {
+    to = String(to || '').trim().toLowerCase();
+    if (to && isEmail(to) && !seen.has(to)) { seen.add(to); out.push([to, subj, `Dear ${name},\n\n${txt}\n\nTrack it here: ${link}\n\nMotamax Service Desk`]); }
+  };
+  if (cfg.mailClient) {
+    if (client) {
+      add(client.email, client.name, ...clientTxt);
+      for (const cc of String(client.ccEmails || '').split(',')) add(cc, client.company || client.name, ...clientTxt);
+    }
+    add(c.contactEmail, c.contactName || 'Customer', ...clientTxt);
+  }
+  if (cfg.mailEngineer && engTxt && !(eng && eng.id === actor.id)) {
+    if (eng) add(eng.email, eng.name, ...engTxt);
+    if (event === 'assigned') for (const sid of c.supportIds || []) { const x = users[sid]; if (x) add(x.email, x.name, `Complaint ${c.ref}: you are support engineer`, engTxt[1]); }
+  }
+  for (const d of String(cfg.mailDesk || '').split(',')) add(d, 'Service desk', `[${event[0].toUpperCase() + event.slice(1)}] ${c.ref} — ${c.customer}`, `${facts}Engineer: ${engLine || 'not assigned'}\nBy: ${actor.name}`);
+  return out;
 }
-initComplaints(app, store, { fail, wrap, requireUser, clean, cleanMultiline, now, isEmail, newId: sec.newId,
+/* Email the client, engineer and service desk on registered / assigned / resolved / closed. */
+async function notifyComplaint(event, c, actor) {
+  const doc = (await store.get('settings', 'complaints')) || {};
+  if ((doc.mailEvents || {})[event] === false) return;
+  const cfg = { mailClient: doc.mailClient ?? true, mailEngineer: doc.mailEngineer ?? true, mailDesk: doc.mailDesk || '' };
+  const key = mailer.isConfigured(await mailer.loadSettings(store, 'mail-complaints')) ? 'mail-complaints' : 'mail';
+  if (!mailer.isConfigured(await mailer.loadSettings(store, key))) return;
+  const msgs = await complaintMailMessages(event, c, actor, cfg, `${BASE_URL}portal/#/complaint/${c.id}`);
+  for (const [to, subject, text] of msgs) {
+    try { await mailer.send(store, { to, subject, text, key }); } catch (e) { console.warn(`[mail] complaint email to ${to} failed:`, e.message); }
+  }
+}
+CX = initComplaints(app, store, { fail, wrap, requireUser, clean, cleanMultiline, now, isEmail, newId: sec.newId,
   dataDir: process.env.DATA_DIR || path.join(ROOT, 'data'),
-  notify: (c, eng, actor) => { notifyAssignment(c, eng, actor).catch((e) => console.warn('[mail] assignment email failed:', e.message)); } });
+  notify: (event, c, actor) => { notifyComplaint(event, c, actor).catch((e) => console.warn('[mail] complaint email failed:', e.message)); } });
 
 /* ---------------- errors ---------------- */
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
@@ -725,8 +847,8 @@ async function bootstrapAdmin() {
   // the environment-defined admin is always the super admin (password is never overwritten)
   const existing = users.find((u) => (username && u.username === username) || (email && u.email === email));
   if (existing) {
-    if (!existing.superAdmin || existing.role !== 'admin' || !existing.active) {
-      await store.update('users', existing.id, (d) => ({ ...d, superAdmin: true, role: 'admin', active: true, suspendedAt: null }));
+    if (!existing.superAdmin || !existing.owner || existing.role !== 'admin' || !existing.active) {
+      await store.update('users', existing.id, (d) => ({ ...d, superAdmin: true, owner: true, role: 'admin', active: true, suspendedAt: null }));
     }
     return;
   }
@@ -734,7 +856,7 @@ async function bootstrapAdmin() {
     if (!users.length) console.warn('[setup] No users yet. Set ADMIN_USERNAME (or ADMIN_EMAIL) and ADMIN_PASSWORD to create the first admin account.');
     return;
   }
-  await store.insert('users', { id: sec.newId(), name: process.env.ADMIN_NAME || 'Administrator', username, email, phone: '', role: 'admin', superAdmin: true, active: true, passHash: sec.hashPassword(password), createdAt: now() });
+  await store.insert('users', { id: sec.newId(), name: process.env.ADMIN_NAME || 'Administrator', username, email, phone: '', role: 'admin', superAdmin: true, owner: true, active: true, passHash: sec.hashPassword(password), createdAt: now() });
   console.log(`[setup] Created admin account ${username || email}`);
 }
 

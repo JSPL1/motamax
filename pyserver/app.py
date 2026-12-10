@@ -7,10 +7,13 @@ Env: DATA_DIR, SESSION_SECRET (optional; generated into DATA_DIR/.secret otherwi
      ADMIN_NAME / ADMIN_USERNAME / ADMIN_EMAIL / ADMIN_PASSWORD (admin created at start-up if missing).
 """
 import csv
+import hashlib
+import hmac
 import io
 import mimetypes
 import os
 import re
+import secrets
 import threading
 import time
 from datetime import datetime, timezone, timedelta
@@ -36,8 +39,14 @@ TYPES = {
     'quote': 'Request a quotation', 'survey': 'Free site survey', 'callback': 'Call-back request',
     'support': 'AMC / service support', 'brochure': 'Brochure request', 'partner': 'Vendor / partner', 'general': 'General enquiry',
 }
-PAGES = {'index', 'about', 'services', 'solutions', 'maxtap', 'industries', 'stories', 'clients', 'work', 'contact', 'login'}
-ROLES = ('admin', 'telecaller', 'engineer')
+PAGES = {'index', 'about', 'services', 'solutions', 'maxtap', 'industries', 'stories', 'clients', 'work', 'contact', 'login', 'reset'}
+ROLES = ('admin', 'telecaller', 'engineer', 'client')
+FIELD_ROLES = ('engineer', 'client')  # use only the Complaints module
+# extra profile fields for clients and engineers (all optional): name -> max length
+PROFILE = {'company': 160, 'designation': 80, 'altPhone': 40, 'address': 300, 'city': 80, 'state': 80, 'pincode': 12, 'gstin': 20,
+           'employeeCode': 40, 'area': 160, 'contract': 60, 'contractFrom': 10, 'contractTo': 10, 'ccEmails': 400}
+PROFILE_MULTI = {'sites': 1500, 'notes': 1500}
+RESET_TTL_H = 48
 
 # some hosts lack these in their mime tables; nosniff would then block the images
 mimetypes.add_type('image/webp', '.webp')
@@ -92,7 +101,39 @@ def public_user(u):
     return {'id': u['id'], 'name': u['name'], 'username': u.get('username') or '', 'email': u.get('email') or '',
             'suspendedAt': u.get('suspendedAt'), 'phone': u.get('phone') or '', 'role': u['role'], 'active': u['active'],
             'superAdmin': bool(u.get('superAdmin')), 'availability': u.get('availability') or 'available',
-            'createdAt': u.get('createdAt'), 'lastLoginAt': u.get('lastLoginAt')}
+            'createdAt': u.get('createdAt'), 'lastLoginAt': u.get('lastLoginAt'), 'owner': bool(u.get('owner')),
+            **{k: u.get(k) or '' for k in (*PROFILE, *PROFILE_MULTI)},
+            'fixedEngineerIds': u.get('fixedEngineerIds') or [], 'skills': u.get('skills') or []}
+
+
+def profile_from(b, cur=None):
+    """Profile fields present in b, cleaned. Raises ApiError on invalid values."""
+    out = {}
+    for k, n in PROFILE.items():
+        if k in b:
+            out[k] = clean(b.get(k), n)
+    for k, n in PROFILE_MULTI.items():
+        if k in b:
+            out[k] = clean_multiline(b.get(k), n)
+    if 'ccEmails' in out:
+        lst = [x.strip().lower() for x in out['ccEmails'].replace(';', ',').split(',') if x.strip()]
+        if not all(is_email(x) for x in lst):
+            raise ApiError(400, 'CC emails: enter valid addresses separated by commas.')
+        out['ccEmails'] = ', '.join(lst)
+    for k in ('contractFrom', 'contractTo'):
+        if out.get(k) and not re.match(r'^\d{4}-\d{2}-\d{2}$', out[k]):
+            raise ApiError(400, 'Contract dates: use the date picker.')
+    if out.get('gstin') and not re.match(r'^[0-9A-Z]{15}$', out['gstin'].upper()):
+        raise ApiError(400, 'GSTIN must be 15 letters / digits.')
+    if out.get('gstin'):
+        out['gstin'] = out['gstin'].upper()
+    if 'fixedEngineerIds' in b:
+        ids = [str(x) for x in (b.get('fixedEngineerIds') or [])][:5]
+        engs = {x['id'] for x in store.all('users') if x['role'] in ('engineer', 'admin')}
+        out['fixedEngineerIds'] = [x for x in dict.fromkeys(ids) if x in engs]
+    if 'skills' in b:
+        out['skills'] = [clean(x, 80) for x in (b.get('skills') or [])][:30]
+    return out
 
 
 # ---------------- request hooks ----------------
@@ -213,8 +254,8 @@ def require_user():
 def require_crm():
     """Enquiry CRM: admins and tele-callers (field engineers only use the Complaints module)."""
     u = require_user()
-    if u['role'] == 'engineer':
-        raise ApiError(403, 'Field engineers use the Complaints module.')
+    if u['role'] in FIELD_ROLES:
+        raise ApiError(403, 'Field engineers and clients use the Complaints module.')
     return u
 
 
@@ -417,6 +458,59 @@ def change_password():
         raise ApiError(400, 'New password must be at least 8 characters.')
     store.update('users', u['id'], lambda d: {**d, 'passHash': sec.hash_password(b['next'])})
     return jsonify(ok=True)
+
+
+def _token_hash(t):
+    return hashlib.sha256(('mmx-reset:' + str(t)).encode()).hexdigest()
+
+
+def send_reset_link(target, actor_name=None):
+    """Create a one-time reset link (48 h) and email it. Returns (sent, link). The link is only returned to admins when email fails."""
+    token = secrets.token_urlsafe(32)
+    exp = (datetime.now(timezone.utc) + timedelta(hours=RESET_TTL_H)).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    store.update('users', target['id'], lambda d: {**d, 'resetHash': _token_hash(token), 'resetExp': exp})
+    link = f"{request.host_url}reset.html?t={token}"
+    if not target.get('email'):
+        return False, link
+    key = 'mail-complaints' if mailer.is_configured(mailer.load_settings(store, 'mail-complaints')) else 'mail'
+    if not mailer.is_configured(mailer.load_settings(store, key)):
+        return False, link
+    who = f' by {actor_name}' if actor_name else ''
+    text = (f"Dear {target['name']},\n\nA password reset was requested for your Motamax portal account{who}.\n\n"
+            f"Set a new password here (the link works once and expires in {RESET_TTL_H} hours):\n{link}\n\n"
+            f"Your login: {target.get('username') or target.get('email')}\n\nIf you did not ask for this, you can ignore this email.\n\nMotamax Service Desk")
+    try:
+        mailer.send(store, target['email'], 'Reset your Motamax portal password', text, key=key)
+        return True, link
+    except Exception as ex:  # noqa: BLE001
+        app.logger.warning('Reset email failed: %s', ex)
+        return False, link
+
+
+@app.post('/api/auth/forgot')
+def forgot_password():
+    rate_limit('forgot', 5, 900)
+    login_id = clean(body().get('login'), 160).lower()
+    u = next((x for x in store.all('users') if login_id and (x.get('email') == login_id or x.get('username') == login_id)), None)
+    if u and u.get('active') and u.get('email'):
+        send_reset_link(u)
+    # same answer either way, so the form does not reveal which accounts exist
+    return jsonify(ok=True)
+
+
+@app.post('/api/auth/reset')
+def reset_password():
+    rate_limit('reset', 10, 900)
+    b = body()
+    t = str(b.get('token') or '')
+    if len(str(b.get('password') or '')) < 8:
+        raise ApiError(400, 'Password must be at least 8 characters.')
+    hsh = _token_hash(t)
+    u = next((x for x in store.all('users') if t and x.get('resetHash') and hmac.compare_digest(x['resetHash'], hsh)), None)
+    if not u or not u.get('active') or parse_iso(u.get('resetExp')) < datetime.now(timezone.utc):
+        raise ApiError(400, 'This reset link is invalid or has expired. Ask your administrator for a new one.')
+    store.update('users', u['id'], lambda d: {**d, 'passHash': sec.hash_password(b['password']), 'resetHash': None, 'resetExp': None})
+    return jsonify(ok=True, login=u.get('username') or u.get('email'))
 
 
 # ---------------- enquiries (staff) ----------------
@@ -728,16 +822,19 @@ def list_users():
     users = sorted(store.all('users'), key=lambda x: x['name'].lower())
     if u['role'] == 'admin':
         return jsonify(users=[public_user(x) for x in users])
+    if u['role'] == 'client':
+        return jsonify(users=[])
     return jsonify(users=[{'id': x['id'], 'name': x['name'], 'role': x['role']} for x in users if x.get('active')])
 
 
 def can_manage(actor, target):
-    """Super admin: anyone. Admin: tele-callers and field engineers. The super admin account can only be managed by itself."""
-    if target.get('superAdmin'):
+    """Super admins: anyone except the owner account (the one from the environment), which only manages itself.
+    Admins: tele-callers, field engineers and clients."""
+    if target.get('owner') or (target.get('superAdmin') and not actor.get('superAdmin')):
         return actor['id'] == target['id']
     if actor.get('superAdmin'):
         return True
-    return target['role'] in ('telecaller', 'engineer') or actor['id'] == target['id']
+    return target['role'] in ('telecaller', 'engineer', 'client') or actor['id'] == target['id']
 
 
 def release_open_enquiries(user_doc, actor, reason):
@@ -778,8 +875,12 @@ def create_user():
         raise ApiError(409, 'This username is already taken.')
     if email and any(x.get('email') == email or x.get('username') == email for x in allu):
         raise ApiError(409, 'A user with this email already exists.')
+    role = b.get('role') if b.get('role') in ROLES else 'telecaller'
+    if role == 'client' and not clean(b.get('company')):
+        raise ApiError(400, 'Company name is required for a client.')
     u = {'id': sec.new_id(), 'name': clean(b['name'], 120), 'username': username, 'email': email, 'phone': clean(b.get('phone'), 40),
-         'role': b.get('role') if b.get('role') in ROLES else 'telecaller', 'active': True, 'passHash': sec.hash_password(b['password']), 'createdAt': now()}
+         'role': role, 'active': True, 'passHash': sec.hash_password(b['password']), 'createdAt': now(), 'createdBy': actor['name'],
+         **profile_from(b)}
     store.insert('users', u)
     return jsonify(user=public_user(u)), 201
 
@@ -801,6 +902,14 @@ def update_user(uid):
         raise ApiError(403, 'Only the super admin can make someone an admin.')
     if b.get('password') is not None and len(str(b['password'])) < 8:
         raise ApiError(400, 'Password must be at least 8 characters.')
+    if 'superAdmin' in b:
+        if not admin.get('superAdmin'):
+            raise ApiError(403, 'Only a super admin can grant super admin.')
+        if target.get('owner') or uid == admin['id']:
+            raise ApiError(400, 'This account keeps its super admin rights.')
+        if b['superAdmin'] and (target['role'] != 'admin' and b.get('role') != 'admin'):
+            raise ApiError(400, 'Only admins can be made super admin.')
+    prof = profile_from(b)
     lc = lambda v: clean(v, 160).lower()  # noqa: E731
     if b.get('email') and not is_email(lc(b['email'])):
         raise ApiError(400, 'Please enter a valid email address.')
@@ -831,6 +940,11 @@ def update_user(uid):
             u['suspendedBy'] = None if b['active'] else admin['name']
         if b.get('password'):
             u['passHash'] = sec.hash_password(b['password'])
+        u.update(prof)
+        if 'superAdmin' in b and not u.get('owner'):
+            u['superAdmin'] = bool(b['superAdmin']) and u['role'] == 'admin'
+        if u['role'] != 'admin':
+            u['superAdmin'] = False
         return u
     doc = store.update('users', uid, fn)
     if not doc:
@@ -848,10 +962,24 @@ def delete_user(uid):
     if not target:
         raise ApiError(404, 'User not found')
     if target.get('superAdmin') or uid == actor['id']:
-        raise ApiError(400, 'The super admin account cannot be deleted.')
+        raise ApiError(400, 'A super admin cannot be deleted. Remove the super admin rights first.')
     released = release_open_enquiries(target, actor, 'was deleted')
     store.remove('users', uid)
     return jsonify(ok=True, released=released)
+
+
+@app.post('/api/users/<uid>/reset-link')
+def user_reset_link(uid):
+    actor = require_admin()
+    target = store.get('users', uid)
+    if not target:
+        raise ApiError(404, 'User not found')
+    if not can_manage(actor, target):
+        raise ApiError(403, 'You cannot manage this account.')
+    if not target.get('active'):
+        raise ApiError(400, 'Reactivate the account first.')
+    sent, link = send_reset_link(target, actor['name'])
+    return jsonify(ok=True, sent=sent, to=target.get('email') if sent else None, link=None if sent else link)
 
 
 # ---------------- media ----------------
@@ -1132,31 +1260,104 @@ def test_mail():
 
 
 # ---------------- complaints (service tickets) ----------------
-def notify_assignment(c, engineer, actor):
-    """Email the engineer when a complaint is assigned (only if SMTP is configured and they have an email)."""
-    if not engineer or not engineer.get('email') or engineer['id'] == actor['id']:
+# ---------------- complaint mailbox (maxtap@) ----------------
+@app.get('/api/complaints/mail')
+def get_cmail():
+    require_admin()
+    return jsonify(mailer.public_settings(mailer.load_settings(store, 'mail-complaints')))
+
+
+@app.put('/api/complaints/mail')
+def put_cmail():
+    require_admin()
+    return jsonify(mailer.public_settings(mailer.save_settings(store, body(), 'mail-complaints')))
+
+
+@app.post('/api/complaints/mail/test')
+def test_cmail():
+    u = require_admin()
+    v = mailer.verify(store, 'mail-complaints')
+    to = clean(body().get('to') or u.get('email'), 160)
+    sent = mailer.send(store, to, 'Motamax service desk — test email', 'This is a test email from the Motamax complaint system.\n\nComplaint notifications will be sent from this mailbox.', key='mail-complaints') if is_email(to) else None
+    return jsonify(ok=True, **v, sentTo=to if sent else None, savedToSent=bool(sent and sent['savedToSent']), imapError=sent['imapError'] if sent else None)
+
+
+def complaint_mail_messages(event, c, actor, cfg, link):
+    """[(to, subject, text)] for one complaint event: client side, engineer(s) and the service desk copy."""
+    sla = ((store.get('settings', 'complaints') or {}).get('sla') or {}).get(c['priority']) or complaints.DEFAULT_SLA[c['priority']]
+    pri = complaints.PRIORITY_LABEL.get(c['priority'], c['priority'])
+    users = {x['id']: x for x in store.all('users')}
+    client = users.get(c.get('clientId')) if c.get('clientId') else None
+    eng = users.get(c.get('engineerId')) if c.get('engineerId') else None
+    facts = (f"Complaint no.: {c['ref']}\nComplaint: {c.get('type') or c['title']}\n" + (f"Details: {c['title']}\n" if c.get('type') and c['title'] != c['type'] else '')
+             + f"Customer: {c['customer']}{' — ' + c['site'] if c.get('site') else ''}\nSystem: {c.get('category') or ''} {c.get('assetName') or ''}\nPriority: {pri}\n")
+    eng_line = f"{eng['name']}{' · ' + eng['phone'] if eng and eng.get('phone') else ''}" if eng else ''
+    client_txt = {
+        'registered': (f"Complaint {c['ref']} registered", f"Your complaint has been registered.\n\n{facts}Registered: {complaints.fmt_ist(c['reportedAt'])}\n\n"
+                       f"Our target: response within {sla['response']:g} h and resolution within {sla['resolve']:g} h.\nWe will share the engineer details as soon as one is assigned."),
+        'assigned': (f"Engineer assigned to complaint {c['ref']}", f"An engineer has been assigned to your complaint.\n\n{facts}Engineer: {eng_line}\n"
+                     + (f"Planned visit: {complaints.fmt_ist(c['plannedAt'])}\n" if c.get('plannedAt') else '')),
+        'resolved': (f"Complaint {c['ref']} resolved", f"Your complaint has been resolved.\n\n{facts}Action taken: {c.get('actionTaken') or ''}\nResolved: {complaints.fmt_ist(c.get('resolvedAt'))}\n\n"
+                     "Please confirm in the portal (Confirm & close) or reply to this email if the problem is not fixed."),
+        'closed': (f"Complaint {c['ref']} closed", f"Your complaint has been closed. Thank you for confirming.\n\n{facts}" + (f"Rating: {c['rating']}/5\n" if c.get('rating') else '')),
+    }[event]
+    eng_txt = {
+        'assigned': (f"Complaint {c['ref']} assigned to you — {c['customer']}", f"Complaint {c['ref']} has been assigned to you by {actor['name']}.\n\n{facts}"
+                     f"Contact: {c.get('contactName') or ''} {c.get('contactPhone') or ''}\nAddress: {c.get('address') or ''}\n"
+                     f"Description: {c.get('description') or '—'}\n\nPlease acknowledge and plan the visit."),
+        'resolved': (f"Complaint {c['ref']} marked resolved", f"Complaint {c['ref']} was marked resolved by {actor['name']}.\n\n{facts}"),
+        'closed': (f"Complaint {c['ref']} closed", f"Complaint {c['ref']} has been closed by {actor['name']}.\n\n{facts}" + (f"Customer rating: {c['rating']}/5\n" if c.get('rating') else '')),
+    }.get(event)
+    out, seen = [], set()
+
+    def add(to, name, subj, txt):
+        to = (to or '').strip().lower()
+        if to and is_email(to) and to not in seen:
+            seen.add(to)
+            out.append((to, subj, f"Dear {name},\n\n{txt}\n\nTrack it here: {link}\n\nMotamax Service Desk"))
+    if cfg['mailClient']:
+        if client:
+            add(client.get('email'), client['name'], *client_txt)
+            for cc in (client.get('ccEmails') or '').split(','):
+                add(cc, client.get('company') or client['name'], *client_txt)
+        add(c.get('contactEmail'), c.get('contactName') or 'Customer', *client_txt)
+    if cfg['mailEngineer'] and eng_txt and not (eng and eng['id'] == actor['id']):
+        add(eng.get('email') if eng else None, eng['name'] if eng else '', *eng_txt)
+        if event == 'assigned':
+            for sid in c.get('supportIds') or []:
+                s = users.get(sid)
+                if s:
+                    add(s.get('email'), s['name'], f"Complaint {c['ref']}: you are support engineer", eng_txt[1])
+    for d in (cfg['mailDesk'] or '').split(','):
+        add(d, 'Service desk', f"[{event.title()}] {c['ref']} — {c['customer']}", f"{facts}Engineer: {eng_line or 'not assigned'}\nBy: {actor['name']}")
+    return out
+
+
+def notify_complaint(event, c, actor):
+    """Email the client, engineer and service desk on registered / assigned / resolved / closed (in the background)."""
+    doc = store.get('settings', 'complaints') or {}
+    ev = doc.get('mailEvents') or {}
+    if not ev.get(event, True):
         return
-    s = mailer.load_settings(store)
-    if not mailer.is_configured(s):
+    cfg = {'mailClient': doc.get('mailClient', True), 'mailEngineer': doc.get('mailEngineer', True), 'mailDesk': doc.get('mailDesk') or ''}
+    key = 'mail-complaints' if mailer.is_configured(mailer.load_settings(store, 'mail-complaints')) else 'mail'
+    if not mailer.is_configured(mailer.load_settings(store, key)):
         return
-    subject = f"Complaint {c['ref']} assigned to you — {c['customer']}"
-    text = (f"Dear {engineer['name']},\n\nComplaint {c['ref']} has been assigned to you by {actor['name']}.\n\n"
-            f"Customer: {c['customer']}{' — ' + c['site'] if c.get('site') else ''}\nPriority: {complaints.PRIORITY_LABEL.get(c['priority'], c['priority'])}\n"
-            f"System: {c.get('category') or ''} {c.get('assetName') or ''}\nFault: {c['title']}\n"
-            f"Contact: {c.get('contactName') or ''} {c.get('contactPhone') or ''}\n\n"
-            f"Please acknowledge and plan the visit in the portal:\n{request.host_url}portal/#/complaint/{c['id']}\n\nMotamax Service Desk")
+    msgs = complaint_mail_messages(event, c, actor, cfg, f"{request.host_url}portal/#/complaint/{c['id']}")
 
     def bg():
-        try:
-            mailer.send(store, engineer['email'], subject, text)
-        except Exception as ex:  # noqa: BLE001
-            app.logger.warning('Assignment email failed: %s', ex)
-    threading.Thread(target=bg, daemon=True).start()
+        for to, subj, txt in msgs:
+            try:
+                mailer.send(store, to, subj, txt, key=key)
+            except Exception as ex:  # noqa: BLE001
+                app.logger.warning('Complaint email to %s failed: %s', to, ex)
+    if msgs:
+        threading.Thread(target=bg, daemon=True).start()
 
 
 complaints.init(app, store, {
     'ApiError': ApiError, 'require_user': require_user, 'clean': clean, 'clean_multiline': clean_multiline, 'now': now,
-    'body': body, 'parse_iso': parse_iso, 'new_id': sec.new_id, 'is_email': is_email, 'notify': notify_assignment,
+    'body': body, 'parse_iso': parse_iso, 'new_id': sec.new_id, 'is_email': is_email, 'notify': notify_complaint,
 })
 
 
@@ -1173,8 +1374,8 @@ def bootstrap_admin():
     password = os.environ.get('ADMIN_PASSWORD')
     if (username or email) and not password:
         existing = next((u for u in users if (username and u.get('username') == username) or (email and u.get('email') == email)), None)
-        if existing and not existing.get('superAdmin'):
-            store.update('users', existing['id'], lambda d: {**d, 'superAdmin': True, 'role': 'admin', 'active': True, 'suspendedAt': None})
+        if existing and not (existing.get('superAdmin') and existing.get('owner')):
+            store.update('users', existing['id'], lambda d: {**d, 'superAdmin': True, 'owner': True, 'role': 'admin', 'active': True, 'suspendedAt': None})
     if (not username and not email) or not password:
         if not users:
             app.logger.warning('No users yet. Set ADMIN_USERNAME (or ADMIN_EMAIL) and ADMIN_PASSWORD to create the first admin account.')
@@ -1182,11 +1383,11 @@ def bootstrap_admin():
     existing = next((u for u in users if (username and u.get('username') == username) or (email and u.get('email') == email)), None)
     if existing:
         # the environment-defined admin is always the super admin (never changes the password)
-        if not existing.get('superAdmin') or existing['role'] != 'admin' or not existing.get('active'):
-            store.update('users', existing['id'], lambda d: {**d, 'superAdmin': True, 'role': 'admin', 'active': True, 'suspendedAt': None})
+        if not existing.get('superAdmin') or not existing.get('owner') or existing['role'] != 'admin' or not existing.get('active'):
+            store.update('users', existing['id'], lambda d: {**d, 'superAdmin': True, 'owner': True, 'role': 'admin', 'active': True, 'suspendedAt': None})
         return
     store.insert('users', {'id': sec.new_id(), 'name': os.environ.get('ADMIN_NAME') or 'Administrator', 'username': username, 'email': email,
-                           'phone': '', 'role': 'admin', 'superAdmin': True, 'active': True, 'passHash': sec.hash_password(password), 'createdAt': now()})
+                           'phone': '', 'role': 'admin', 'superAdmin': True, 'owner': True, 'active': True, 'passHash': sec.hash_password(password), 'createdAt': now()})
 
 
 bootstrap_admin()

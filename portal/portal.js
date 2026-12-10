@@ -38,10 +38,12 @@
   const isAdmin = () => ME?.role === 'admin';
   const isSuper = () => Boolean(ME?.superAdmin);
   const isEngineer = () => ME?.role === 'engineer';
-  const ROLE_LABEL = { admin: 'Admin', telecaller: 'Tele-caller', engineer: 'Field engineer' };
+  const isClient = () => ME?.role === 'client';
+  const isField = () => isEngineer() || isClient(); // complaints module only
+  const ROLE_LABEL = { admin: 'Admin', telecaller: 'Tele-caller', engineer: 'Field engineer', client: 'Client' };
   const roleLabel = (u) => (u.superAdmin ? 'Super admin' : ROLE_LABEL[u.role] || u.role);
-  // mirrors the server rule: super admin manages anyone; admins manage tele-callers; the super admin account only itself
-  const canManage = (u) => (u.superAdmin ? u.id === ME.id : isSuper() || ['telecaller', 'engineer'].includes(u.role) || u.id === ME.id);
+  // mirrors the server rule: super admins manage anyone but the owner account; admins manage tele-callers, engineers and clients
+  const canManage = (u) => (u.owner || (u.superAdmin && !isSuper()) ? u.id === ME.id : isSuper() || ['telecaller', 'engineer', 'client'].includes(u.role) || u.id === ME.id);
   const initials = (n) => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const due = (e) => e.followUpAt && !['won', 'lost'].includes(e.status) && new Date(e.followUpAt) <= new Date();
   const waLink = (phone) => { const d = String(phone || '').replace(/\D/g, ''); return d ? 'https://wa.me/' + (d.length === 10 ? '91' + d : d) : null; };
@@ -68,11 +70,11 @@
   function renderNav(counts = NAV_COUNTS) {
     NAV_COUNTS = counts;
     const service = [
-      ['#/complaints', 'p-tool', isEngineer() ? 'My complaints' : 'Complaints', counts.complaints],
-      ...(isEngineer() ? [] : [['#/cdash', 'p-gauge', 'Service dashboard'], ['#/reports', 'p-report', 'MIS reports']]),
-      ...(isAdmin() ? [['#/csettings', 'p-sliders', 'Complaint settings']] : []),
+      ['#/complaints', 'p-tool', isField() ? 'My complaints' : 'Complaints', counts.complaints],
+      ['#/cdash', 'p-gauge', isClient() ? 'Overview' : 'Service dashboard'], ['#/reports', 'p-report', 'MIS reports'],
+      ...(isAdmin() ? [['#/clients', 'p-users', 'Clients & engineers'], ['#/csettings', 'p-sliders', 'Complaint settings']] : []),
     ];
-    const items = isEngineer() ? [['', '', 'Service'], ...service, ['#/account', 'p-key', 'My account']] : [
+    const items = isField() ? [['', '', 'Service & complaints'], ...service, ['', '', 'Account'], ['#/account', 'p-key', 'My account']] : [
       ['', '', 'Enquiries'],
       ['#/dashboard', 'p-dash', 'Dashboard'],
       ['#/pool', 'p-inbox', 'Open pool', counts.pool],
@@ -84,7 +86,7 @@
     ];
     $('#nav').innerHTML = items.map(([h, i, t, c]) => (h ? `<a href="${h}" data-route="${h}">${icon(i)}<span>${t}</span>${c ? `<b class="p-count">${c}</b>` : ''}</a>` : `<small class="p-nav-h">${t}</small>`)).join('');
     highlightNav();
-    $('#me').innerHTML = `<span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${ME.superAdmin ? 'Super admin' : ME.role === 'admin' ? 'Administrator' : roleLabel(ME)}</small></div><button class="p-icon" id="logout" title="Log out" aria-label="Log out">${icon('p-out')}</button>`;
+    $('#me').innerHTML = `<span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${ME.superAdmin ? 'Super admin' : ME.role === 'admin' ? 'Administrator' : isClient() && ME.company ? esc(ME.company) : roleLabel(ME)}</small></div><button class="p-icon" id="logout" title="Log out" aria-label="Log out">${icon('p-out')}</button>`;
     $('#logout').addEventListener('click', async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); location.href = '/login.html'; });
   }
   function highlightNav() {
@@ -106,7 +108,7 @@
   }
   async function refreshCounts() {
     const cc = window.MMXC ? await window.MMXC.counts() : {};
-    if (isEngineer()) { renderNav({ complaints: cc.open || '' }); return; }
+    if (isField()) { renderNav({ complaints: cc.open || '' }); return; }
     try {
       const [pool, mine] = await Promise.all([api('/enquiries?scope=pool'), api('/enquiries?scope=mine')]);
       const open = mine.enquiries.filter((e) => !['won', 'lost'].includes(e.status)).length;
@@ -123,7 +125,7 @@
   });
   $('#burger').addEventListener('click', () => $('#side').classList.toggle('open'));
   $('#nav').addEventListener('click', () => $('#side').classList.remove('open'));
-  $('#newEnquiry').addEventListener('click', () => (isEngineer() || /^#\/(complaints?|cdash|reports|csettings)/.test(location.hash) ? window.MMXC.newComplaint() : newEnquiryModal()));
+  $('#newEnquiry').addEventListener('click', () => (isField() || /^#\/(complaints?|cdash|reports|csettings)/.test(location.hash) ? window.MMXC.newComplaint() : newEnquiryModal()));
 
   /* ---------------- router ---------------- */
   const view = $('#view');
@@ -137,7 +139,7 @@
     }
     destroyCharts(); highlightNav(); topButton();
     const nm = location.hash.replace(/^#\//, '').split('?')[0].split('/')[0];
-    if (isEngineer() && !['complaints', 'complaint', 'account'].includes(nm)) { location.hash = '#/complaints'; return; }
+    if (isField() && !['complaints', 'complaint', 'cdash', 'reports', 'account'].includes(nm)) { location.hash = '#/complaints'; return; }
     const [name, arg] = location.hash.replace(/^#\//, '').split('?')[0].split('/');
     view.innerHTML = '<div class="p-spin center"></div>';
     try {
@@ -147,7 +149,8 @@
         case 'mine': return await viewList('mine');
         case 'all': return isAdmin() ? await viewList('all') : (location.hash = '#/dashboard');
         case 'enquiry': return await viewEnquiry(arg);
-        case 'users': return isAdmin() ? await viewUsers() : (location.hash = '#/dashboard');
+        case 'users': return isAdmin() ? await viewUsers('staff') : (location.hash = '#/dashboard');
+        case 'clients': return isAdmin() ? await viewUsers('client') : (location.hash = '#/dashboard');
         case 'activity': return isAdmin() ? await viewActivity() : (location.hash = '#/dashboard');
         case 'mail': return isAdmin() ? await viewMail() : (location.hash = '#/dashboard');
         case 'media': return isAdmin() ? await viewMedia() : (location.hash = '#/dashboard');
@@ -392,59 +395,140 @@
     });
   }
 
-  /* ---------------- team (admin) ---------------- */
-  async function viewUsers() {
-    setTitle('Team');
-    const [{ users }, stats] = await Promise.all([api('/users'), api('/stats')]);
+  /* ---------------- team, clients & engineers (admin) ---------------- */
+  const USER_TABS = [['staff', 'Staff', (u) => ['admin', 'telecaller'].includes(u.role)], ['engineer', 'Field engineers', (u) => u.role === 'engineer'], ['client', 'Clients', (u) => u.role === 'client'], ['all', 'All', () => true]];
+  async function viewUsers(defTab = 'staff') {
+    const base = defTab === 'client' ? '#/clients' : '#/users';
+    const tab = new URLSearchParams(location.hash.split('?')[1] || '').get('tab') || defTab;
+    setTitle(defTab === 'client' ? 'Clients & engineers' : 'Team');
+    const [{ users }, stats, cmeta] = await Promise.all([api('/users'), api('/stats'), api('/complaints/meta').catch(() => ({ categories: [], contracts: [] }))]);
     USERS = users;
     const openOf = (id) => stats.byUser.find((u) => u.id === id)?.open || 0;
-    const active = users.filter((u) => u.active).length;
+    const engineers = users.filter((u) => u.role === 'engineer' && u.active);
+    const nameOf = (id) => users.find((x) => x.id === id)?.name || '';
+    const fn = (USER_TABS.find((t) => t[0] === tab) || USER_TABS[0])[2];
+    const list = users.filter(fn);
+    const active = list.filter((u) => u.active).length;
+    const label = tab === 'client' ? 'Clients' : tab === 'engineer' ? 'Field engineers' : tab === 'staff' ? 'Staff' : 'Users';
+    const detail = (u) => u.role === 'client' ? [u.fixedEngineerIds.length ? 'Fixed engineer: ' + u.fixedEngineerIds.map(nameOf).filter(Boolean).join(', ') : '', u.contract, u.city].filter(Boolean).join(' · ')
+      : u.role === 'engineer' ? [u.employeeCode, u.area, u.skills.slice(0, 3).join(', ')].filter(Boolean).join(' · ') : `${openOf(u.id)} open enquiries`;
     view.innerHTML = `
       <div class="p-kpis" style="grid-template-columns:repeat(3,1fr)">
-        <div class="p-kpi" style="--kc:#1A9BD7;--i:0"><small>Team members</small><b>${users.length}</b><i></i></div>
+        <div class="p-kpi" style="--kc:#1A9BD7;--i:0"><small>${label}</small><b>${list.length}</b><i></i></div>
         <div class="p-kpi" style="--kc:#22B45A;--i:1"><small>Active</small><b>${active}</b><i></i></div>
-        <div class="p-kpi" style="--kc:#E3342F;--i:2"><small>Suspended</small><b>${users.length - active}</b><i></i></div>
+        <div class="p-kpi" style="--kc:#E3342F;--i:2"><small>Suspended</small><b>${list.length - active}</b><i></i></div>
       </div>
       <div class="p-card">
-        <div class="p-card-head"><h3>Team members</h3><button class="p-btn p-btn-primary" id="addUser">${icon('p-plus')}<span>Create user</span></button></div>
-        <div class="p-table-wrap"><table class="p-table p-team"><thead><tr><th>Name</th><th>Username</th><th>Email</th><th>Role</th><th>Status</th><th>Open enquiries</th><th>Last login</th><th></th></tr></thead><tbody>
-        ${users.map((u) => `<tr class="${u.active ? '' : 'is-suspended'}"><td><span class="p-avatar sm">${esc(initials(u.name))}</span> ${esc(u.name)}${u.id === ME.id ? ' <small class="p-muted">(you)</small>' : ''}</td>
-          <td>${u.username ? esc(u.username) : '<span class="p-muted">—</span>'}</td><td>${u.email ? esc(u.email) : '<span class="p-muted">—</span>'}</td>
+        <div class="c-tabs">${USER_TABS.map(([k, l, f]) => `<a href="${base}?tab=${k}" class="${k === tab ? 'on' : ''}">${l}<b>${users.filter(f).length}</b></a>`).join('')}</div>
+        <div class="p-card-head"><input type="search" id="uq" placeholder="Search name, company, phone, email…" style="max-width:320px">
+          <button class="p-btn p-btn-primary" id="addUser">${icon('p-plus')}<span>${tab === 'client' ? 'Create client login' : tab === 'engineer' ? 'Create engineer login' : 'Create user'}</span></button></div>
+        <div class="p-table-wrap"><table class="p-table p-team"><thead><tr><th>Name</th><th>Login</th><th>Phone</th><th>Role</th><th>Status</th><th>Details</th><th>Last login</th><th></th></tr></thead><tbody id="uRows">
+        ${list.map((u) => `<tr class="${u.active ? '' : 'is-suspended'}" data-q="${esc([u.name, u.company, u.phone, u.email, u.username, u.city, u.employeeCode].join(' ').toLowerCase())}"><td><span class="p-avatar sm">${esc(initials(u.company || u.name))}</span> <b>${esc(u.company || u.name)}</b>${u.company ? `<br><small class="p-muted">${esc(u.name)}</small>` : ''}${u.id === ME.id ? ' <small class="p-muted">(you)</small>' : ''}</td>
+          <td>${esc(u.username || '')}${u.username && u.email ? '<br>' : ''}<small class="p-muted">${esc(u.email || '')}</small></td><td>${esc(u.phone || '—')}</td>
           <td>${u.superAdmin ? '<span class="p-badge" style="--bc:#8E5CF5">★ Super admin</span>' : esc(roleLabel(u))}</td>
           <td>${u.active ? '<span class="p-badge" style="--bc:#22B45A">Active</span>' : `<span class="p-badge" style="--bc:#E3342F">Suspended</span>${u.suspendedAt ? `<br><small class="p-muted">${fmtDate(u.suspendedAt, false)}</small>` : ''}`}</td>
-          <td>${u.role === 'engineer' ? '<small class="p-muted">—</small>' : openOf(u.id)}</td><td>${u.lastLoginAt ? ago(u.lastLoginAt) : '—'}</td>
+          <td><small>${esc(detail(u))}</small></td><td>${u.lastLoginAt ? ago(u.lastLoginAt) : '—'}</td>
           <td class="p-actions-cell">${canManage(u) ? `<button class="p-btn sm" data-edit="${u.id}">Edit</button>` : '<small class="p-muted">Protected</small>'}
+            ${canManage(u) && u.active && u.id !== ME.id ? `<button class="p-btn sm" data-reset="${u.id}" title="Email a link to set a new password">Reset link</button>` : ''}
+            ${isSuper() && u.role === 'admin' && !u.owner && u.id !== ME.id ? `<button class="p-btn sm" data-super="${u.id}">${u.superAdmin ? 'Remove super admin' : 'Make super admin'}</button>` : ''}
             ${u.id === ME.id || u.superAdmin || !canManage(u) ? '' : u.active ? `<button class="p-btn sm p-btn-danger" data-suspend="${u.id}">Suspend</button>` : `<button class="p-btn sm p-btn-ok" data-activate="${u.id}">Reactivate</button>`}
-            ${isSuper() && !u.superAdmin && u.id !== ME.id ? `<button class="p-btn sm p-btn-ghost-danger" data-delete="${u.id}">Delete</button>` : ''}</td></tr>`).join('')}
+            ${isSuper() && !u.superAdmin && u.id !== ME.id ? `<button class="p-btn sm p-btn-ghost-danger" data-delete="${u.id}">Delete</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="8" class="p-muted">No ${label.toLowerCase()} yet.</td></tr>`}
         </tbody></table></div>
-        <p class="p-hint" style="margin-top:12px">Suspended users cannot log in and are signed out immediately; their history is kept and they can be reactivated. ${isSuper() ? 'As <b>super admin</b> you can manage and delete any user. Your own account is protected and cannot be suspended or deleted.' : 'Admins manage tele-callers. Admin accounts and the super admin are managed by the super admin.'}</p>
+        <p class="p-hint" style="margin-top:12px">Clients see only their own complaints and reports; engineers see the complaints assigned to them. Both use only the Service section. A user you create can log in straight away with the password you set, and can change it under <b>My account</b>. <b>Reset link</b> emails them a link to choose a new password themselves. ${isSuper() ? 'As <b>super admin</b> you can manage any user and grant super admin to other admins.' : 'Admin accounts are managed by a super admin.'}</p>
       </div>`;
-    const form = (u = {}) => `<h2>${u.id ? 'Edit user' : 'Create user'}</h2>
-      <p class="p-muted">Users can log in with their username or their email.</p>
-      <form id="uForm" class="p-form">
-        <div class="p-form-row"><label>Full name*<input name="name" value="${esc(u.name || '')}" required></label><label>Phone<input name="phone" value="${esc(u.phone || '')}"></label></div>
-        <div class="p-form-row"><label>Username<input name="username" value="${esc(u.username || '')}" autocomplete="off" placeholder="e.g. rashmi" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}"></label>
-          <label>Email<input name="email" type="email" value="${esc(u.email || '')}" autocomplete="off"></label></div>
-        <div class="p-form-row"><label>Role<select name="role" ${u.id === ME.id || u.superAdmin ? 'disabled' : ''}>${u.superAdmin ? '<option>Super admin</option>' : `<option value="telecaller" ${u.role !== 'admin' && u.role !== 'engineer' ? 'selected' : ''}>Tele-caller (enquiries)</option><option value="engineer" ${u.role === 'engineer' ? 'selected' : ''}>Field engineer (complaints only)</option>${isSuper() || u.role === 'admin' ? `<option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>` : ''}`}</select></label>
-          <label>${u.id ? 'New password <small>(leave empty to keep)</small>' : 'Password* <small>(min 8 characters)</small>'}<input name="password" type="password" autocomplete="new-password" ${u.id ? '' : 'required minlength="8"'}></label></div>
-        <button class="p-btn p-btn-primary" type="submit">${u.id ? 'Save changes' : 'Create user'}</button>
+    $('#uq').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); $$('#uRows tr[data-q]').forEach((tr) => { tr.hidden = q && !tr.dataset.q.includes(q); }); });
+    const inp = (name, labelTxt, u, attrs = '') => `<label>${labelTxt}<input name="${name}" value="${esc(u[name] || '')}" ${attrs}></label>`;
+    const form = (u = {}) => {
+      const role = u.role || (tab === 'client' ? 'client' : tab === 'engineer' ? 'engineer' : 'telecaller');
+      return `<h2>${u.id ? 'Edit ' + esc(u.company || u.name) : 'Create login'}</h2>
+      <p class="p-muted">Users log in with their username or email.</p>
+      <form id="uForm" class="p-form c-form">
+        <div class="p-form-row"><label>Role<select name="role" ${u.id === ME.id || u.superAdmin ? 'disabled' : ''}>${u.superAdmin ? '<option>Super admin</option>' : `<option value="client" ${role === 'client' ? 'selected' : ''}>Client (own complaints only)</option><option value="engineer" ${role === 'engineer' ? 'selected' : ''}>Field engineer (complaints only)</option><option value="telecaller" ${role === 'telecaller' ? 'selected' : ''}>Tele-caller (enquiries)</option>${isSuper() || role === 'admin' ? `<option value="admin" ${role === 'admin' ? 'selected' : ''}>Admin</option>` : ''}`}</select></label>
+          <label data-for="client">Company name*<input name="company" value="${esc(u.company || '')}" required></label></div>
+        <div class="p-form-row"><label><span data-for="client">Contact person*</span><span data-for="staff engineer">Full name*</span><input name="name" value="${esc(u.name || '')}" required></label>${inp('phone', 'Phone (mobile)*', u, 'type="tel" required')}</div>
+        <div class="p-form-row"><label>Email<input name="email" type="email" value="${esc(u.email || '')}" autocomplete="off"></label>
+          <label>Username<input name="username" value="${esc(u.username || '')}" autocomplete="off" placeholder="e.g. rashmi" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}"></label></div>
+        <div class="p-form-row"><label>${u.id ? 'New password <small>(leave empty to keep)</small>' : 'Password <small>(min 8 characters)</small>'}<input name="password" type="password" autocomplete="new-password" minlength="8"></label>
+          ${u.id ? '<span></span>' : '<label class="p-check" style="align-self:end"><input type="checkbox" name="sendLink"> No password: email them a link to set it</label>'}</div>
+        <fieldset data-for="client engineer"><legend>Contact &amp; address</legend>
+          <div class="p-form-row three">${inp('designation', 'Designation', u)}${inp('altPhone', 'Alternate phone', u, 'type="tel"')}<span data-for="engineer">${inp('employeeCode', 'Employee code', u)}</span><span data-for="client">${inp('gstin', 'GSTIN', u, 'maxlength="15"')}</span></div>
+          <label class="p-block">Address<input name="address" value="${esc(u.address || '')}"></label>
+          <div class="p-form-row three">${inp('city', 'City', u)}${inp('state', 'State', u)}${inp('pincode', 'PIN code', u, 'inputmode="numeric"')}</div>
+        </fieldset>
+        <fieldset data-for="client"><legend>Service contract</legend>
+          <label class="p-block">Sites / locations <small>(one per line)</small><textarea name="sites" rows="2" placeholder="e.g. Head office – Bhubaneswar&#10;Plant 2 – Angul">${esc(u.sites || '')}</textarea></label>
+          <div class="p-form-row three"><label>Contract<select name="contract"><option value="">—</option>${(cmeta.contracts || []).map((c) => `<option ${c === u.contract ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+            ${inp('contractFrom', 'From', u, 'type="date"')}${inp('contractTo', 'To', u, 'type="date"')}</div>
+          <label class="p-block">CC emails <small>(also get complaint emails, comma separated)</small><input name="ccEmails" value="${esc(u.ccEmails || '')}"></label>
+          <div class="p-block"><small>Fixed engineer <span class="p-muted">— new complaints from this client are assigned automatically (first available in the list)</span></small>
+            <div class="c-checks">${engineers.map((e) => `<label class="p-check"><input type="checkbox" name="fe" value="${e.id}" ${(u.fixedEngineerIds || []).includes(e.id) ? 'checked' : ''}> ${esc(e.name)}</label>`).join('') || '<span class="p-muted">Create field engineer logins first.</span>'}</div></div>
+        </fieldset>
+        <fieldset data-for="engineer"><legend>Work</legend>
+          <label class="p-block">Service area<input name="area" value="${esc(u.area || '')}" placeholder="e.g. Bhubaneswar, Cuttack"></label>
+          <div class="p-block"><small>Skills / systems</small><div class="c-checks">${(cmeta.categories || []).map((c) => `<label class="p-check"><input type="checkbox" name="sk" value="${esc(c)}" ${(u.skills || []).includes(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div></div>
+        </fieldset>
+        <label class="p-block" data-for="client engineer">Notes<textarea name="notes" rows="2">${esc(u.notes || '')}</textarea></label>
+        <button class="p-btn p-btn-primary" type="submit">${u.id ? 'Save changes' : 'Create login'}</button>
       </form>`;
-    const bind = (u) => $('#uForm').addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const d = Object.fromEntries(new FormData(ev.target));
-      if (!d.username && !d.email) { toast('Give the user a username or an email.', 'err'); return; }
-      try {
-        if (u?.id) {
-          const body = { name: d.name, phone: d.phone, username: d.username, email: d.email };
-          if (u.id !== ME.id && !u.superAdmin) body.role = d.role;
-          if (d.password) body.password = d.password;
-          await api('/users/' + u.id, { method: 'PATCH', body });
-        } else await api('/users', { method: 'POST', body: d });
-        closeModal(); toast(u?.id ? 'User updated' : 'User created'); USERS = []; route();
-      } catch (err) { toast(err.message, 'err'); }
-    });
-    $('#addUser').addEventListener('click', () => { openModal(form()); bind(); });
-    $$('[data-edit]').forEach((b) => b.addEventListener('click', () => { const u = users.find((x) => x.id === b.dataset.edit); openModal(form(u)); bind(u); }));
+    };
+    const showFor = () => {
+      const f = $('#uForm'); const r = f.role.value === 'admin' || f.role.value === 'telecaller' || !['client', 'engineer'].includes(f.role.value) ? 'staff' : f.role.value;
+      $$('[data-for]', f).forEach((el) => {
+        const on = el.dataset.for.split(' ').includes(r);
+        el.hidden = !on;
+        $$('input, select, textarea', el).forEach((x) => { x.disabled = !on; });
+        if (el.matches('input, select, textarea')) el.disabled = !on;
+      });
+      f.phone.required = r !== 'staff';
+    };
+    const showLink = (u, r) => {
+      if (r.sent) { toast(`Reset link emailed to ${r.to}`); return; }
+      openModal(`<h2>Share the reset link</h2><p class="p-muted">${u.email ? 'The email could not be sent (check the complaint mailbox in Complaint settings).' : `${esc(u.name)} has no email address.`} Send this link to them on WhatsApp or SMS. It works once and expires in 48 hours.</p>
+        <label class="p-block">Reset link<input id="rLink" value="${esc(r.link)}" readonly></label><button class="p-btn p-btn-primary" id="cpLink">Copy link</button>`);
+      $('#cpLink').addEventListener('click', () => { $('#rLink').select(); navigator.clipboard?.writeText(r.link); toast('Link copied'); });
+    };
+    const bind = (u) => {
+      const f = $('#uForm');
+      f.role.addEventListener('change', showFor); showFor();
+      f.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(f);
+        const d = Object.fromEntries([...fd.entries()].filter(([k]) => !['fe', 'sk', 'sendLink'].includes(k)));
+        const fe = $('[name=fe]', f); if (fe && !fe.disabled) d.fixedEngineerIds = fd.getAll('fe');
+        if ($('[name=sk]', f) && !$('[name=sk]', f).disabled) d.skills = fd.getAll('sk');
+        if (!d.username && !d.email) { toast('Give the user a username or an email.', 'err'); return; }
+        const sendLink = fd.get('sendLink') && !d.password;
+        if (!u?.id && !d.password && !sendLink) { toast('Set a password, or tick “email them a link”.', 'err'); return; }
+        if (sendLink && !d.email) { toast('An email address is needed to send the link.', 'err'); return; }
+        if (sendLink) d.password = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(36)).join('').slice(0, 24) + 'A1';
+        try {
+          if (u?.id) {
+            if (u.id === ME.id || u.superAdmin) delete d.role;
+            if (!d.password) delete d.password;
+            await api('/users/' + u.id, { method: 'PATCH', body: d });
+            closeModal(); toast('Saved');
+          } else {
+            const r = await api('/users', { method: 'POST', body: d });
+            closeModal();
+            if (sendLink) showLink(r.user, await api(`/users/${r.user.id}/reset-link`, { method: 'POST', body: {} }));
+            else toast(`Login created for ${r.user.name} — they can sign in now`);
+          }
+          USERS = []; route();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    };
+    $('#addUser').addEventListener('click', () => { openModal(form()); $('#modal .p-dialog').classList.add('wide'); bind(); });
+    $$('[data-edit]').forEach((b) => b.addEventListener('click', () => { const u = users.find((x) => x.id === b.dataset.edit); openModal(form(u)); $('#modal .p-dialog').classList.add('wide'); bind(u); }));
+    $$('[data-reset]').forEach((b) => b.addEventListener('click', async () => {
+      const u = users.find((x) => x.id === b.dataset.reset);
+      if (!confirm(`Send ${u.name} a link to set a new password?${u.email ? '\n\nIt goes to ' + u.email : ''}`)) return;
+      try { showLink(u, await api(`/users/${u.id}/reset-link`, { method: 'POST', body: {} })); } catch (err) { toast(err.message, 'err'); }
+    }));
+    $$('[data-super]').forEach((b) => b.addEventListener('click', async () => {
+      const u = users.find((x) => x.id === b.dataset.super);
+      if (!confirm(u.superAdmin ? `Remove super admin rights from ${u.name}? They stay an admin.` : `Make ${u.name} a super admin? They will be able to manage all users, site settings and social media.`)) return;
+      try { await api('/users/' + u.id, { method: 'PATCH', body: { superAdmin: !u.superAdmin } }); toast(u.superAdmin ? 'Super admin removed' : `${u.name} is now a super admin`); route(); } catch (err) { toast(err.message, 'err'); }
+    }));
     $$('[data-suspend]').forEach((b) => b.addEventListener('click', () => {
       const u = users.find((x) => x.id === b.dataset.suspend); const open = openOf(u.id);
       openModal(`<h2>Suspend ${esc(u.name)}?</h2>
@@ -1076,6 +1160,7 @@
     setTitle('My account');
     view.innerHTML = `<div class="p-card" style="max-width:560px">
       <div class="p-owner"><span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${esc([ME.username && '@' + ME.username, ME.email].filter(Boolean).join(' · '))} · ${roleLabel(ME)}</small></div></div>
+      ${isField() ? `<div class="p-kvs" style="margin-top:16px">${[['Company', ME.company], ['Phone', [ME.phone, ME.altPhone].filter(Boolean).join(' / ')], ['Address', [ME.address, ME.city, ME.state, ME.pincode].filter(Boolean).join(', ')], ['Employee code', ME.employeeCode], ['Area', ME.area], ['Contract', [ME.contract, ME.contractTo && 'till ' + fmtDate(ME.contractTo, false)].filter(Boolean).join(' · ')]].filter(([, v]) => v).map(([k, v]) => `<div class="p-kv"><small>${k}</small><b>${esc(v)}</b></div>`).join('')}</div><p class="p-hint">To change these details, contact Motamax service desk.</p>` : ''}
       <h3 style="margin-top:22px">Change password</h3>
       <form id="pwForm" class="p-form"><label class="p-block">Current password<input name="current" type="password" autocomplete="current-password" required></label>
       <label class="p-block">New password (min 8 characters)<input name="next" type="password" autocomplete="new-password" minlength="8" required></label>
@@ -1085,7 +1170,7 @@
 
   /* ---------------- shared with complaints.js ---------------- */
   function topButton() {
-    const svc = isEngineer() || /^#\/(complaints?|cdash|reports|csettings)/.test(location.hash);
+    const svc = isField() || /^#\/(complaints?|cdash|reports|csettings|clients)/.test(location.hash);
     $('#newEnquiry span').textContent = svc ? 'Register complaint' : 'New enquiry';
   }
   window.MMXP = {
@@ -1102,9 +1187,9 @@
       return;
     }
     $('#boot').remove(); $('#shell').hidden = false;
-    syncTheme(); renderNav(); refreshCounts(); refreshTraffic();
-    if (!location.hash) location.hash = isEngineer() ? '#/complaints' : isAdmin() ? '#/dashboard' : '#/pool';
+    syncTheme(); renderNav(); refreshCounts(); if (!isField()) refreshTraffic();
+    if (!location.hash) location.hash = isField() ? '#/complaints' : isAdmin() ? '#/dashboard' : '#/pool';
     route();
-    setInterval(() => { refreshCounts(); refreshTraffic(); }, 60000);
+    setInterval(() => { refreshCounts(); if (!isField()) refreshTraffic(); }, 60000);
   })();
 })();

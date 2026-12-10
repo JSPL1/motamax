@@ -41,6 +41,40 @@ DEFAULT_SLA = {
     'P3': {'response': 4, 'attend': 24, 'restore': 48, 'resolve': 72},
     'P4': {'response': 8, 'attend': 48, 'restore': 96, 'resolve': 120},
 }
+# predefined complaint types shown to clients: (id, name, category, default priority, common = shown in the top 10)
+DEFAULT_TYPES = [
+    ('cctv-down', 'CCTV camera not working / no video', 'CCTV / surveillance', 'P2', True),
+    ('nvr-rec', 'NVR / DVR not recording or no playback', 'CCTV / surveillance', 'P2', True),
+    ('remote-view', 'Mobile / remote view not working', 'CCTV / surveillance', 'P3', True),
+    ('net-down', 'Network / internet down', 'Networking / Wi-Fi', 'P2', True),
+    ('wifi', 'Wi-Fi slow or not connecting', 'Networking / Wi-Fi', 'P3', True),
+    ('automation', 'Smart switch / home automation not responding', 'Switch automation / smart home', 'P3', True),
+    ('door-lock', 'Smart door lock not opening / battery issue', 'Smart door lock', 'P2', True),
+    ('access', 'Biometric / access control not working', 'Access control', 'P2', True),
+    ('ups', 'UPS / battery backup failure', 'Solar / UPS / battery', 'P2', True),
+    ('maxtap', 'MaxTap app login / attendance issue', 'MaxTap attendance', 'P3', True),
+    ('cctv-image', 'Camera picture blurred / night vision problem', 'CCTV / surveillance', 'P3', False),
+    ('cctv-damage', 'Camera damaged / needs relocation', 'CCTV / surveillance', 'P3', False),
+    ('hdd', 'Hard disk full / HDD error', 'CCTV / surveillance', 'P2', False),
+    ('bwc', 'Body-worn camera charging / upload issue', 'Body-worn camera', 'P3', False),
+    ('fire-alarm', 'Fire alarm panel fault / false alarm', 'Fire alarm / PA', 'P1', False),
+    ('pa', 'PA system / speaker not working', 'Fire alarm / PA', 'P3', False),
+    ('power', 'Power failure / MCB tripping', 'Electrical (HT / LT)', 'P1', False),
+    ('earthing', 'Earthing / voltage fluctuation', 'Electrical (HT / LT)', 'P2', False),
+    ('solar', 'Solar generation low / inverter error', 'Solar / UPS / battery', 'P3', False),
+    ('videowall', 'Video wall / display not working', 'Video wall / control room', 'P2', False),
+    ('vms', 'Control room / VMS software issue', 'Software / IT', 'P2', False),
+    ('telecom', 'Telephone / radio / intercom not working', 'Telecom / radio', 'P3', False),
+    ('boom', 'Boom barrier / gate automation fault', 'Access control', 'P2', False),
+    ('fibre', 'Fibre / cable cut', 'Networking / Wi-Fi', 'P1', False),
+    ('router', 'Router / firewall configuration change', 'Networking / Wi-Fi', 'P4', False),
+    ('user-access', 'Password reset / user access request', 'Software / IT', 'P4', False),
+    ('firmware', 'Software update / firmware upgrade', 'Software / IT', 'P4', False),
+    ('new-device', 'Additional device / new installation request', 'Other', 'P4', False),
+    ('pm-visit', 'Preventive maintenance visit request', 'Other', 'P4', False),
+    ('other', 'Other issue', 'Other', 'P3', False),
+]
+MAIL_EVENTS = ['registered', 'assigned', 'resolved', 'closed']
 PRIORITY_LABEL = {'P1': 'P1 · Critical', 'P2': 'P2 · High', 'P3': 'P3 · Medium', 'P4': 'P4 · Low'}
 PHOTO_TYPES = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp'}
 MAX_PHOTO = 8 * 1024 * 1024
@@ -62,6 +96,8 @@ def init(app, store, h):
         return c.get('engineerId') == u['id'] or u['id'] in (c.get('supportIds') or [])
 
     def can_view(u, c):
+        if u['role'] == 'client':
+            return c.get('clientId') == u['id']
         if u['role'] in ('admin', 'telecaller'):
             return True
         return on_team(u, c) or c.get('createdBy') == u['id']
@@ -69,8 +105,21 @@ def init(app, store, h):
     def load_settings():
         doc = store.get('settings', 'complaints') or {}
         sla = {p: {**DEFAULT_SLA[p], **((doc.get('sla') or {}).get(p) or {})} for p in PRIORITIES}
+        types = doc.get('types') or [{'id': t[0], 'name': t[1], 'category': t[2], 'priority': t[3], 'common': t[4]} for t in DEFAULT_TYPES]
+        ev = doc.get('mailEvents') or {}
         return {'sla': sla, 'repeatDays': int(doc.get('repeatDays') or 90), 'pauseOnCustomer': doc.get('pauseOnCustomer', True),
-                'categories': doc.get('categories') or CATEGORIES}
+                'categories': doc.get('categories') or CATEGORIES, 'types': types,
+                'mailEvents': {k: ev.get(k, True) for k in MAIL_EVENTS}, 'mailClient': doc.get('mailClient', True),
+                'mailEngineer': doc.get('mailEngineer', True), 'mailDesk': doc.get('mailDesk') or ''}
+
+    def clients():
+        return [x for x in store.all('users') if x.get('active') and x['role'] == 'client']
+
+    def client_card(x):
+        return {'id': x['id'], 'name': x['name'], 'company': x.get('company') or '', 'phone': x.get('phone') or '', 'email': x.get('email') or '',
+                'address': ', '.join(v for v in [x.get('address'), x.get('city'), x.get('state'), x.get('pincode')] if v),
+                'sites': [l.strip() for l in (x.get('sites') or '').split('\n') if l.strip()], 'contract': x.get('contract') or '',
+                'fixedEngineerIds': x.get('fixedEngineerIds') or []}
 
     def get_or_404(cid, u):
         c = store.get('complaints', cid)
@@ -155,10 +204,15 @@ def init(app, store, h):
                  'availability': x.get('availability') or 'available', 'availabilityNote': x.get('availabilityNote') or '',
                  'availabilityAt': x.get('availabilityAt')} for x in engineers()]
         engs.sort(key=lambda x: (x['role'] != 'engineer', x['name'].lower()))
+        if u['role'] == 'client':
+            engs = []
+        cl = [client_card(u)] if u['role'] == 'client' else [client_card(x) for x in clients()]
+        cl.sort(key=lambda x: (x['company'] or x['name']).lower())
         return jsonify(priorities=PRIORITIES, priorityLabels=PRIORITY_LABEL, statuses=STATUSES, parties=PARTIES,
                        holdReasons={k: {'label': v[0], 'party': v[1]} for k, v in HOLD_REASONS.items()},
                        categories=s['categories'], sources=SOURCES, contracts=CONTRACTS, sla=s['sla'], repeatDays=s['repeatDays'],
-                       pauseOnCustomer=s['pauseOnCustomer'], engineers=engs, me={'role': u['role']})
+                       pauseOnCustomer=s['pauseOnCustomer'], engineers=engs, me={'role': u['role']}, types=s['types'], clients=cl,
+                       notify={k: s[k] for k in ('mailEvents', 'mailClient', 'mailEngineer', 'mailDesk')} if is_admin(u) else None)
 
     @app.put('/api/complaints/settings')
     def c_settings():
@@ -186,8 +240,28 @@ def init(app, store, h):
             repeat = max(7, min(365, int(b.get('repeatDays', cur['repeatDays']))))
         except (TypeError, ValueError):
             repeat = cur['repeatDays']
+        types = cur['types']
+        if isinstance(b.get('types'), list):
+            types, seen = [], set()
+            for t in b['types'][:60]:
+                name = clean((t or {}).get('name'), 120)
+                if not name:
+                    continue
+                tid = clean(t.get('id'), 40) or h['new_id']()
+                if tid in seen:
+                    tid = h['new_id']()
+                seen.add(tid)
+                types.append({'id': tid, 'name': name, 'category': clean(t.get('category'), 80) or 'Other',
+                              'priority': t.get('priority') if t.get('priority') in PRIORITIES else 'P3', 'common': bool(t.get('common'))})
+            if not types:
+                raise ApiError(400, 'Keep at least one complaint type.')
+        desk = ', '.join(x for x in (clean(v, 160).lower() for v in str(b.get('mailDesk', cur['mailDesk']) or '').replace(';', ',').split(',')) if x)
+        if desk and not all(h['is_email'](x.strip()) for x in desk.split(',')):
+            raise ApiError(400, 'Service desk copy: enter valid email addresses, separated by commas.')
+        ev = b.get('mailEvents') if isinstance(b.get('mailEvents'), dict) else cur['mailEvents']
         doc = {'id': 'complaints', 'sla': sla, 'repeatDays': repeat, 'pauseOnCustomer': bool(b.get('pauseOnCustomer', cur['pauseOnCustomer'])),
-               'categories': list(dict.fromkeys(cats))}
+               'categories': list(dict.fromkeys(cats)), 'types': types, 'mailEvents': {k: bool(ev.get(k, True)) for k in MAIL_EVENTS},
+               'mailClient': bool(b.get('mailClient', cur['mailClient'])), 'mailEngineer': bool(b.get('mailEngineer', cur['mailEngineer'])), 'mailDesk': desk}
         if store.get('settings', 'complaints'):
             store.update('settings', 'complaints', lambda _: doc)
         else:
@@ -237,6 +311,32 @@ def init(app, store, h):
     def c_create():
         u = require_user()
         b = body()
+        settings = load_settings()
+        ctype = next((t for t in settings['types'] if t['id'] == b.get('typeId')), None)
+        client = None
+        if u['role'] == 'client':
+            client = u
+            b['priority'] = ctype['priority'] if ctype else 'P3'
+            b['source'] = 'Customer portal / website'
+            b['customer'] = u.get('company') or u['name']
+            b['reportedBy'] = b.get('reportedBy') or u['name']
+            b.pop('reportedAt', None)
+        elif b.get('clientId'):
+            client = store.get('users', str(b['clientId']))
+            if not client or client['role'] != 'client':
+                raise ApiError(400, 'Choose a valid client account.')
+            b['customer'] = b.get('customer') or client.get('company') or client['name']
+        if client:
+            addr = ', '.join(v for v in [client.get('address'), client.get('city'), client.get('state'), client.get('pincode')] if v)
+            for k, v in (('address', addr), ('contactName', client['name']), ('contactPhone', client.get('phone')),
+                         ('contactEmail', client.get('email')), ('contract', client.get('contract'))):
+                if not b.get(k) and v:
+                    b[k] = v
+        if ctype:
+            b['category'] = b.get('category') or ctype['category']
+            b['title'] = b.get('title') or ctype['name']
+            if not b.get('priority'):
+                b['priority'] = ctype['priority']
         f = fields_from(b)
         if not f['customer'] or not f['title']:
             raise ApiError(400, 'Customer and the fault summary are required.')
@@ -257,17 +357,25 @@ def init(app, store, h):
                'rootCause': '', 'actionTaken': '', 'partsUsed': '', 'testedBy': '', 'testResult': '', 'pendingWork': '',
                'customerConfirmedBy': '', 'rating': None, 'feedback': '', 'reopenCount': 0, 'repeatOf': None, 'repeatOfRef': None,
                'escalations': [], 'visits': [], 'photos': [], 'segments': [{'party': 'coordinator', 'status': 'new', 'from': reported, 'to': None}],
-               'linkedEnquiryId': clean(b.get('enquiryId'), 20) or None, 'history': []}
-        rep = find_repeat(doc, load_settings())
+               'linkedEnquiryId': clean(b.get('enquiryId'), 20) or None, 'history': [],
+               'clientId': client['id'] if client else None, 'typeId': ctype['id'] if ctype else None, 'type': ctype['name'] if ctype else ''}
+        rep = find_repeat(doc, settings)
         if rep:
             doc['repeatOf'], doc['repeatOfRef'] = rep['id'], rep['ref']
         log(doc, u, 'created', f"Registered by {u['name']}" + (f" · repeat of {rep['ref']}" if rep else ''))
         store.insert('complaints', doc)
+        if h.get('notify'):
+            h['notify']('registered', doc, u)
         eng = b.get('engineerId')
+        fixed = next((e for e in (store.get('users', i) for i in (client.get('fixedEngineerIds') or [] if client else []))
+                      if e and e.get('active') and e['role'] in ('engineer', 'admin')), None)
         if eng and is_admin(u):
             doc = do_action(doc['id'], u, {'action': 'assign', 'engineerId': eng, 'plannedAt': b.get('plannedAt'), 'note': ''})
         elif u['role'] == 'engineer' and b.get('selfAssign'):
             doc = do_action(doc['id'], u, {'action': 'assign', 'engineerId': u['id'], 'plannedAt': b.get('plannedAt'), 'note': 'Self-assigned by engineer'}, allow_self=True)
+        elif fixed:
+            doc = do_action(doc['id'], {'id': '_auto', 'name': 'Auto-assign', 'role': 'system'},
+                            {'action': 'assign', 'engineerId': fixed['id'], 'note': 'Fixed engineer for this client'}, allow_self=True)
         return jsonify(complaint=doc), 201
 
     @app.patch('/api/complaints/<cid>')
@@ -277,6 +385,9 @@ def init(app, store, h):
         if not (is_admin(u) or c.get('createdBy') == u['id']):
             raise ApiError(403, 'Only an admin or the person who registered it can edit the details.')
         b = body()
+        if u['role'] == 'client':
+            for k in ('customer', 'priority', 'source', 'contract', 'reportedAt'):
+                b.pop(k, None)
         f = fields_from({**c, **b})
         if not f['customer'] or not f['title']:
             raise ApiError(400, 'Customer and the fault summary are required.')
@@ -444,7 +555,7 @@ def init(app, store, h):
                     set_state(d, 'resolved', 'coordinator', u)
                     log(d, u, 'resolved', ' · '.join(x for x in [action_taken, ('Tested by ' + d['testedBy']) if d['testedBy'] else '', note] if x))
                 elif a == 'close':
-                    need(admin or u['role'] == 'telecaller', 'Only an admin or the service desk can close.')
+                    need(admin or u['role'] in ('telecaller', 'client'), 'Only an admin, the service desk or the client can close.')
                     state(d['status'] == 'resolved', 'Resolve the complaint before closing.')
                     d['customerConfirmedBy'] = clean(b.get('customerConfirmedBy'), 120)
                     try:
@@ -453,6 +564,8 @@ def init(app, store, h):
                         r = 0
                     d['rating'] = r if 1 <= r <= 5 else None
                     d['feedback'] = cleanm(b.get('feedback'), 1000)
+                    if u['role'] == 'client':
+                        d['customerConfirmedBy'] = d['customerConfirmedBy'] or u['name']
                     d['closedAt'] = now()
                     d['nextAction'] = ''
                     d['followUpAt'] = None
@@ -460,7 +573,7 @@ def init(app, store, h):
                     log(d, u, 'closed', ' · '.join(x for x in [('Confirmed by ' + d['customerConfirmedBy']) if d['customerConfirmedBy'] else '',
                                                                 ('Rating ' + str(d['rating']) + '/5') if d['rating'] else '', d['feedback'], note] if x))
                 elif a == 'reopen':
-                    need(admin, 'Only an admin can reopen.')
+                    need(admin or (u['role'] == 'client' and d['status'] == 'resolved'), 'Only an admin can reopen.')
                     state(d['status'] in ('resolved', 'closed'), 'Only resolved or closed complaints can be reopened.')
                     state(note, 'Give the reason for reopening.')
                     d['reopenCount'] = d.get('reopenCount', 0) + 1
@@ -477,6 +590,7 @@ def init(app, store, h):
                     set_state(d, 'cancelled', None, u)
                     log(d, u, 'cancelled', note)
                 elif a == 'escalate':
+                    need(u['role'] != 'client', 'Please add a note; the service desk will escalate it.')
                     state(d['status'] in OPEN, 'Only open complaints can be escalated.')
                     state(note, 'Describe why it is escalated.')
                     try:
@@ -519,8 +633,8 @@ def init(app, store, h):
             raise ApiError(*err['e'])
         if not doc:
             raise ApiError(404, 'Complaint not found')
-        if a == 'assign' and h.get('notify'):
-            h['notify'](doc, eng_target, u)
+        if a in ('assign', 'resolve', 'close') and h.get('notify'):
+            h['notify']({'assign': 'assigned', 'resolve': 'resolved', 'close': 'closed'}[a], doc, u)
         return doc
 
     def close_visit(d, u, work, outcome):
