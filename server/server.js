@@ -27,6 +27,7 @@ const mailer = require('./mailer');
 const media = require('./media');
 const activity = require('./activity');
 const geoip = require('./geoip');
+const initComplaints = require('./complaints');
 
 const ROOT = path.join(__dirname, '..');
 const PROD = process.env.NODE_ENV === 'production';
@@ -35,6 +36,7 @@ const COOKIE = 'mmx_session';
 
 const STATUSES = ['new', 'contacted', 'follow_up', 'site_visit', 'quoted', 'won', 'lost'];
 const CLOSED = new Set(['won', 'lost']);
+const ROLES = ['admin', 'telecaller', 'engineer'];
 const TYPES = {
   quote: 'Request a quotation', survey: 'Free site survey', callback: 'Call-back request',
   support: 'AMC / service support', brochure: 'Brochure request', partner: 'Vendor / partner', general: 'General enquiry',
@@ -55,7 +57,7 @@ app.use((req, res, next) => {
 });
 
 /* ---------------- static website (whitelist) ---------------- */
-const PAGES = new Set(['index', 'about', 'services', 'industries', 'stories', 'clients', 'work', 'contact', 'login']);
+const PAGES = new Set(['index', 'about', 'services', 'solutions', 'maxtap', 'industries', 'stories', 'clients', 'work', 'contact', 'login']);
 // admin-uploaded replacement images / brochure are served in place of the originals
 app.use(media.serveOverrides);
 app.use('/assets', express.static(path.join(ROOT, 'assets'), { maxAge: 0, etag: true }));
@@ -73,7 +75,7 @@ app.use('/api', express.json({ limit: '64kb' }));
 // CSRF guard: state-changing API calls must be JSON and same-origin
 app.use('/api', (req, res, next) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-  if (req.path === '/media' && req.method === 'PUT') {
+  if (req.method === 'PUT' && (req.path === '/media' || /^\/complaints\/[A-Za-z0-9_-]+\/photos$/.test(req.path))) {
     // binary upload: require an explicit same-origin Origin header instead of a JSON body
     try { if (new URL(req.get('origin') || '').host === req.get('host')) return next(); } catch { /* fall through */ }
     return res.status(403).json({ error: 'Cross-origin upload blocked' });
@@ -106,8 +108,10 @@ const requireUser = wrap(async (req, res, next) => {
   if (!u) throw fail(401, 'Please log in');
   req.user = u; next();
 });
+// Enquiry CRM: admins and tele-callers (field engineers only use the Complaints module)
+const requireCrm = (req, res, next) => (req.user?.role === 'engineer' ? next(fail(403, 'Field engineers use the Complaints module.')) : next());
 const requireAdmin = (req, res, next) => (req.user?.role === 'admin' ? next() : next(fail(403, 'Admins only')));
-const publicUser = (u) => ({ id: u.id, name: u.name, username: u.username || '', email: u.email || '', suspendedAt: u.suspendedAt || null, phone: u.phone || '', role: u.role, active: u.active, superAdmin: Boolean(u.superAdmin), createdAt: u.createdAt, lastLoginAt: u.lastLoginAt || null });
+const publicUser = (u) => ({ id: u.id, name: u.name, username: u.username || '', email: u.email || '', suspendedAt: u.suspendedAt || null, phone: u.phone || '', role: u.role, active: u.active, superAdmin: Boolean(u.superAdmin), availability: u.availability || 'available', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt || null });
 
 /* simple in-memory rate limiter */
 function limiter(max, windowMs) {
@@ -220,7 +224,7 @@ const summary = (e) => {
   return { ...rest, emailCount: (emails || []).length, lastActivityAt: history?.[history.length - 1]?.at || e.createdAt };
 };
 
-app.get('/api/enquiries', requireUser, wrap(async (req, res) => {
+app.get('/api/enquiries', requireUser, requireCrm, wrap(async (req, res) => {
   const scope = req.query.scope || (req.user.role === 'admin' ? 'all' : 'mine');
   const q = clean(req.query.q, 80).toLowerCase();
   let list = (await store.all('enquiries')).filter((e) => canSee(req.user, e));
@@ -234,7 +238,7 @@ app.get('/api/enquiries', requireUser, wrap(async (req, res) => {
   res.json({ enquiries: list.map(summary) });
 }));
 
-app.post('/api/enquiries/manual', requireUser, wrap(async (req, res) => {
+app.post('/api/enquiries/manual', requireUser, requireCrm, wrap(async (req, res) => {
   const b = req.body || {};
   const type = TYPES[b.type] ? b.type : 'general';
   const e = { name: clean(b.name, 120), org: clean(b.org, 160), email: clean(b.email, 160).toLowerCase(), phone: clean(b.phone, 40), city: clean(b.city, 80), interest: clean(b.interest, 160), preferredTime: clean(b.preferredTime, 80), message: cleanMultiline(b.message), source: clean(b.source || 'Phone / walk-in', 120), type };
@@ -256,7 +260,7 @@ app.get('/api/enquiries/export.csv', requireUser, requireAdmin, wrap(async (req,
   res.send('﻿' + csv);
 }));
 
-app.get('/api/enquiries/:id', requireUser, wrap(async (req, res) => {
+app.get('/api/enquiries/:id', requireUser, requireCrm, wrap(async (req, res) => {
   const e = await store.get('enquiries', req.params.id);
   if (!e || !canSee(req.user, e)) throw fail(404, 'Enquiry not found');
   res.json({ enquiry: e });
@@ -276,9 +280,9 @@ async function claim(id, user) {
   return doc;
 }
 
-app.post('/api/enquiries/:id/claim', requireUser, wrap(async (req, res) => res.json({ enquiry: await claim(req.params.id, req.user) })));
+app.post('/api/enquiries/:id/claim', requireUser, requireCrm, wrap(async (req, res) => res.json({ enquiry: await claim(req.params.id, req.user) })));
 
-app.post('/api/enquiries/:id/release', requireUser, wrap(async (req, res) => {
+app.post('/api/enquiries/:id/release', requireUser, requireCrm, wrap(async (req, res) => {
   let denied = false;
   const doc = await store.update('enquiries', req.params.id, (d) => {
     if (!canEdit(req.user, d)) { denied = true; return null; }
@@ -304,7 +308,7 @@ app.post('/api/enquiries/:id/assign', requireUser, requireAdmin, wrap(async (req
   res.json({ enquiry: doc });
 }));
 
-app.patch('/api/enquiries/:id', requireUser, wrap(async (req, res) => {
+app.patch('/api/enquiries/:id', requireUser, requireCrm, wrap(async (req, res) => {
   const b = req.body || {};
   let denied = false;
   const doc = await store.update('enquiries', req.params.id, (d) => {
@@ -333,7 +337,7 @@ app.delete('/api/enquiries/:id', requireUser, requireAdmin, wrap(async (req, res
   await store.remove('enquiries', req.params.id); res.json({ ok: true });
 }));
 
-app.post('/api/enquiries/:id/email', requireUser, wrap(async (req, res) => {
+app.post('/api/enquiries/:id/email', requireUser, requireCrm, wrap(async (req, res) => {
   const e = await store.get('enquiries', req.params.id);
   if (!e || !canSee(req.user, e)) throw fail(404, 'Enquiry not found');
   if (!canEdit(req.user, e)) throw fail(403, 'Take this enquiry into your bucket before emailing.');
@@ -385,7 +389,7 @@ function buildStats(list, users) {
   };
 }
 
-app.get('/api/stats', requireUser, wrap(async (req, res) => {
+app.get('/api/stats', requireUser, requireCrm, wrap(async (req, res) => {
   const all = await store.all('enquiries');
   const users = await store.all('users');
   if (req.user.role === 'admin') return res.json(buildStats(all, users));
@@ -395,7 +399,7 @@ app.get('/api/stats', requireUser, wrap(async (req, res) => {
   res.json(s);
 }));
 
-app.get('/api/meta', requireUser, (req, res) => res.json({ statuses: STATUSES, types: TYPES }));
+app.get('/api/meta', requireUser, requireCrm, (req, res) => res.json({ statuses: STATUSES, types: TYPES }));
 
 /* ---------------- users (admin) ---------------- */
 app.get('/api/users', requireUser, wrap(async (req, res) => {
@@ -403,11 +407,11 @@ app.get('/api/users', requireUser, wrap(async (req, res) => {
   // telecallers see only names (for display); admins get full records
   res.json({ users: req.user.role === 'admin' ? users.map(publicUser) : users.filter((u) => u.active).map((u) => ({ id: u.id, name: u.name, role: u.role })) });
 }));
-// Super admin: anyone. Admin: tele-callers only. The super admin account can only be managed by itself.
+// Super admin: anyone. Admin: tele-callers and field engineers. The super admin account can only be managed by itself.
 const canManage = (actor, target) => {
   if (target.superAdmin) return actor.id === target.id;
   if (actor.superAdmin) return true;
-  return target.role === 'telecaller' || actor.id === target.id;
+  return ['telecaller', 'engineer'].includes(target.role) || actor.id === target.id;
 };
 async function releaseOpenEnquiries(userDoc, actor, reason) {
   let released = 0;
@@ -436,7 +440,7 @@ app.post('/api/users', requireUser, requireAdmin, wrap(async (req, res) => {
   const all = await store.all('users');
   if (username && all.some((u) => u.username === username || u.email === username)) throw fail(409, 'This username is already taken.');
   if (email && all.some((u) => u.email === email || u.username === email)) throw fail(409, 'A user with this email already exists.');
-  const u = { id: sec.newId(), name: clean(b.name, 120), username, email, phone: clean(b.phone, 40), role: b.role === 'admin' ? 'admin' : 'telecaller', active: true, passHash: sec.hashPassword(b.password), createdAt: now() };
+  const u = { id: sec.newId(), name: clean(b.name, 120), username, email, phone: clean(b.phone, 40), role: ROLES.includes(b.role) ? b.role : 'telecaller', active: true, passHash: sec.hashPassword(b.password), createdAt: now() };
   await store.insert('users', u);
   res.status(201).json({ user: publicUser(u) });
 }));
@@ -461,7 +465,7 @@ app.patch('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => 
     if (b.username !== undefined) u.username = cleanUsername(b.username);
     if (b.email !== undefined) u.email = lc(b.email);
     if (!u.username && !u.email) return null;
-    if (b.role && ['admin', 'telecaller'].includes(b.role) && !u.superAdmin) u.role = b.role;
+    if (b.role && ROLES.includes(b.role) && !u.superAdmin) u.role = b.role;
     if (typeof b.active === 'boolean' && b.active !== u.active && !u.superAdmin) {
       u.active = b.active;
       u.suspendedAt = b.active ? null : now();
@@ -673,6 +677,32 @@ app.post('/api/settings/mail/test', requireUser, requireAdmin, wrap(async (req, 
     res.json({ ok: true, ...v, sentTo: sent ? to : null, savedToSent: sent?.savedToSent || false, imapError: sent?.imapError || null });
   } catch (e) { throw fail(e.status || 502, e.message); }
 }));
+
+/* ---------------- complaints (service tickets) ---------------- */
+async function notifyAssignment(c, engineer, actor, host) {
+  if (!engineer || !engineer.email || engineer.id === actor.id) return;
+  const s = await mailer.loadSettings(store);
+  if (!mailer.isConfigured(s)) return;
+  const text = `Dear ${engineer.name},
+
+Complaint ${c.ref} has been assigned to you by ${actor.name}.
+
+`
+    + `Customer: ${c.customer}${c.site ? ' — ' + c.site : ''}
+Priority: ${c.priority}
+System: ${c.category || ''} ${c.assetName || ''}
+Fault: ${c.title}
+`
+    + `Contact: ${c.contactName || ''} ${c.contactPhone || ''}
+
+Please acknowledge and plan the visit in the portal (Complaints → ${c.ref}).
+
+Motamax Service Desk`;
+  await mailer.send(store, { to: engineer.email, subject: `Complaint ${c.ref} assigned to you — ${c.customer}`, text });
+}
+initComplaints(app, store, { fail, wrap, requireUser, clean, cleanMultiline, now, isEmail, newId: sec.newId,
+  dataDir: process.env.DATA_DIR || path.join(ROOT, 'data'),
+  notify: (c, eng, actor) => { notifyAssignment(c, eng, actor).catch((e) => console.warn('[mail] assignment email failed:', e.message)); } });
 
 /* ---------------- errors ---------------- */
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));

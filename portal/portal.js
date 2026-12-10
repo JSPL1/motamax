@@ -37,15 +37,17 @@
   const ago = (iso) => { if (!iso) return '—'; const m = Math.round((Date.now() - new Date(iso)) / 60000); if (m < 1) return 'just now'; if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); if (h < 24) return h + ' h ago'; const d = Math.round(h / 24); return d < 30 ? d + ' d ago' : fmtDate(iso, false); };
   const isAdmin = () => ME?.role === 'admin';
   const isSuper = () => Boolean(ME?.superAdmin);
-  const roleLabel = (u) => (u.superAdmin ? 'Super admin' : u.role === 'admin' ? 'Admin' : 'Tele-caller');
+  const isEngineer = () => ME?.role === 'engineer';
+  const ROLE_LABEL = { admin: 'Admin', telecaller: 'Tele-caller', engineer: 'Field engineer' };
+  const roleLabel = (u) => (u.superAdmin ? 'Super admin' : ROLE_LABEL[u.role] || u.role);
   // mirrors the server rule: super admin manages anyone; admins manage tele-callers; the super admin account only itself
-  const canManage = (u) => (u.superAdmin ? u.id === ME.id : isSuper() || u.role === 'telecaller' || u.id === ME.id);
+  const canManage = (u) => (u.superAdmin ? u.id === ME.id : isSuper() || ['telecaller', 'engineer'].includes(u.role) || u.id === ME.id);
   const initials = (n) => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const due = (e) => e.followUpAt && !['won', 'lost'].includes(e.status) && new Date(e.followUpAt) <= new Date();
   const waLink = (phone) => { const d = String(phone || '').replace(/\D/g, ''); return d ? 'https://wa.me/' + (d.length === 10 ? '91' + d : d) : null; };
 
   const modal = $('#modal'); const modalBody = $('#modalBody');
-  function openModal(html) { modalBody.innerHTML = html; modal.classList.add('open'); setTimeout(() => $('input, select, textarea', modalBody)?.focus(), 50); }
+  function openModal(html) { $('.p-dialog', modal).classList.remove('wide'); modalBody.innerHTML = html; modal.classList.add('open'); setTimeout(() => $('input, select, textarea', modalBody)?.focus(), 50); }
   function closeModal() { modal.classList.remove('open'); }
   $('.p-close', modal).addEventListener('click', closeModal);
   modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
@@ -62,22 +64,32 @@
   }
 
   /* ---------------- shell ---------------- */
-  function renderNav(counts = {}) {
-    const items = [
+  let NAV_COUNTS = {};
+  function renderNav(counts = NAV_COUNTS) {
+    NAV_COUNTS = counts;
+    const service = [
+      ['#/complaints', 'p-tool', isEngineer() ? 'My complaints' : 'Complaints', counts.complaints],
+      ...(isEngineer() ? [] : [['#/cdash', 'p-gauge', 'Service dashboard'], ['#/reports', 'p-report', 'MIS reports']]),
+      ...(isAdmin() ? [['#/csettings', 'p-sliders', 'Complaint settings']] : []),
+    ];
+    const items = isEngineer() ? [['', '', 'Service'], ...service, ['#/account', 'p-key', 'My account']] : [
+      ['', '', 'Enquiries'],
       ['#/dashboard', 'p-dash', 'Dashboard'],
       ['#/pool', 'p-inbox', 'Open pool', counts.pool],
       ['#/mine', 'p-bucket', 'My bucket', counts.mine],
       ...(isAdmin() ? [['#/all', 'p-list', 'All enquiries'], ['#/users', 'p-users', 'Team'], ['#/activity', 'p-activity', 'Activity'], ['#/media', 'p-image', 'Media'], ...(isSuper() ? [['#/site', 'p-sliders', 'Site settings'], ['#/social', 'p-share', 'Social media']] : []), ['#/mail', 'p-mail', 'Mail settings']] : []),
+      ['', '', 'Service & complaints'], ...service,
+      ['', '', 'Account'],
       ['#/account', 'p-key', 'My account'],
     ];
-    $('#nav').innerHTML = items.map(([h, i, t, c]) => `<a href="${h}" data-route="${h}">${icon(i)}<span>${t}</span>${c ? `<b class="p-count">${c}</b>` : ''}</a>`).join('');
+    $('#nav').innerHTML = items.map(([h, i, t, c]) => (h ? `<a href="${h}" data-route="${h}">${icon(i)}<span>${t}</span>${c ? `<b class="p-count">${c}</b>` : ''}</a>` : `<small class="p-nav-h">${t}</small>`)).join('');
     highlightNav();
-    $('#me').innerHTML = `<span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${ME.superAdmin ? 'Super admin' : ME.role === 'admin' ? 'Administrator' : 'Tele-caller'}</small></div><button class="p-icon" id="logout" title="Log out" aria-label="Log out">${icon('p-out')}</button>`;
+    $('#me').innerHTML = `<span class="p-avatar">${esc(initials(ME.name))}</span><div><b>${esc(ME.name)}</b><small>${ME.superAdmin ? 'Super admin' : ME.role === 'admin' ? 'Administrator' : roleLabel(ME)}</small></div><button class="p-icon" id="logout" title="Log out" aria-label="Log out">${icon('p-out')}</button>`;
     $('#logout').addEventListener('click', async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); location.href = '/login.html'; });
   }
   function highlightNav() {
     const base = '#/' + (location.hash.replace(/^#\//, '').split('?')[0].split('/')[0] || 'dashboard');
-    $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === base || (base === '#/enquiry' && a.dataset.route === '#/mine')));
+    $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === base || (base === '#/enquiry' && a.dataset.route === '#/mine') || (base === '#/complaint' && a.dataset.route === '#/complaints')));
   }
   async function refreshTraffic() {
     try {
@@ -93,10 +105,12 @@
     } catch { /* ignore */ }
   }
   async function refreshCounts() {
+    const cc = window.MMXC ? await window.MMXC.counts() : {};
+    if (isEngineer()) { renderNav({ complaints: cc.open || '' }); return; }
     try {
       const [pool, mine] = await Promise.all([api('/enquiries?scope=pool'), api('/enquiries?scope=mine')]);
       const open = mine.enquiries.filter((e) => !['won', 'lost'].includes(e.status)).length;
-      renderNav({ pool: pool.enquiries.length || '', mine: open || '' });
+      renderNav({ pool: pool.enquiries.length || '', mine: open || '', complaints: cc.open || '' });
     } catch { /* ignore */ }
   }
 
@@ -109,7 +123,7 @@
   });
   $('#burger').addEventListener('click', () => $('#side').classList.toggle('open'));
   $('#nav').addEventListener('click', () => $('#side').classList.remove('open'));
-  $('#newEnquiry').addEventListener('click', () => newEnquiryModal());
+  $('#newEnquiry').addEventListener('click', () => (isEngineer() || /^#\/(complaints?|cdash|reports|csettings)/.test(location.hash) ? window.MMXC.newComplaint() : newEnquiryModal()));
 
   /* ---------------- router ---------------- */
   const view = $('#view');
@@ -121,7 +135,9 @@
       if (!confirm('You have unsaved social media changes. Leave without saving?')) { SKIP_ROUTE = true; location.hash = '#/social'; return; }
       SOCIAL_DIRTY = false;
     }
-    destroyCharts(); highlightNav();
+    destroyCharts(); highlightNav(); topButton();
+    const nm = location.hash.replace(/^#\//, '').split('?')[0].split('/')[0];
+    if (isEngineer() && !['complaints', 'complaint', 'account'].includes(nm)) { location.hash = '#/complaints'; return; }
     const [name, arg] = location.hash.replace(/^#\//, '').split('?')[0].split('/');
     view.innerHTML = '<div class="p-spin center"></div>';
     try {
@@ -138,6 +154,7 @@
         case 'site': return isAdmin() ? await viewSite() : (location.hash = '#/dashboard');
         case 'social': return isSuper() ? await viewSocial() : (location.hash = '#/dashboard');
         case 'account': return viewAccount();
+        case 'complaints': case 'complaint': case 'cdash': case 'reports': case 'csettings': return await window.MMXC.route(name, arg);
         default: location.hash = '#/dashboard';
       }
     } catch (e) { view.innerHTML = `<div class="p-card p-empty">${esc(e.message)}</div>`; }
@@ -275,6 +292,7 @@
               ${e.phone ? `<a class="p-btn" href="tel:${esc(e.phone)}">${icon('p-phone')}<span>${esc(e.phone)}</span></a>` : ''}
               ${wa ? `<a class="p-btn p-wa" href="${wa}" target="_blank" rel="noopener">${icon('p-wa')}<span>WhatsApp</span></a>` : ''}
               ${e.email ? `<a class="p-btn" href="mailto:${esc(e.email)}">${icon('p-mail')}<span>${esc(e.email)}</span></a>` : ''}
+              <button class="p-btn" id="toComplaint" title="Open a service complaint for this customer">${icon('p-tool')}<span>Register complaint</span></button>
             </div>
             <div class="p-kvs">${field('Reference', e.ref)}${field('Received', fmtDate(e.createdAt))}${field('Area of interest', e.interest)}${field('Preferred time', e.preferredTime)}${field('Source', e.source)}${field('Channel', e.channel === 'manual' ? 'Added by staff' : 'Website')}</div>
             ${e.message ? `<div class="p-msg"><small>Message</small><p>${esc(e.message)}</p></div>` : ''}
@@ -287,7 +305,7 @@
               <div class="p-owner-actions">
                 ${!e.assigneeId ? `<button class="p-btn p-btn-primary" id="claimBtn">${icon('p-bucket')}<span>Take into my bucket</span></button>` : ''}
                 ${e.assigneeId && mineOrAdmin ? `<button class="p-btn" id="releaseBtn">Return to pool</button>` : ''}
-                ${isAdmin() ? `<select id="assignSel"><option value="">Assign to…</option>${USERS.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === e.assigneeId ? 'disabled' : ''}>${esc(u.name)}${u.role === 'admin' ? ' (admin)' : ''}</option>`).join('')}</select>` : ''}
+                ${isAdmin() ? `<select id="assignSel"><option value="">Assign to…</option>${USERS.filter((u) => u.active && u.role !== 'engineer').map((u) => `<option value="${u.id}" ${u.id === e.assigneeId ? 'disabled' : ''}>${esc(u.name)}${u.role === 'admin' ? ' (admin)' : ''}</option>`).join('')}</select>` : ''}
               </div>
             </div>
           </div>
@@ -330,6 +348,7 @@
         </div>
       </div>`;
 
+    $('#toComplaint')?.addEventListener('click', () => window.MMXC.newComplaint({ customer: e.org || e.name, contactName: e.name, contactPhone: e.phone, contactEmail: e.email, address: e.city, title: e.interest || '', description: e.message, source: e.channel === 'website' ? 'Customer portal / website' : 'Phone call', enquiryId: e.id }));
     $('#claimBtn')?.addEventListener('click', async () => { try { await api(`/enquiries/${id}/claim`, { method: 'POST', body: {} }); toast('Moved to your bucket'); refreshCounts(); route(); } catch (err) { toast(err.message, 'err'); route(); } });
     $('#releaseBtn')?.addEventListener('click', async () => { if (!confirm('Return this enquiry to the open pool?')) return; try { await api(`/enquiries/${id}/release`, { method: 'POST', body: {} }); toast('Returned to the open pool'); refreshCounts(); route(); } catch (err) { toast(err.message, 'err'); } });
     $('#assignSel')?.addEventListener('change', async (ev) => { if (!ev.target.value) return; try { await api(`/enquiries/${id}/assign`, { method: 'POST', body: { userId: ev.target.value } }); toast('Assigned'); refreshCounts(); route(); } catch (err) { toast(err.message, 'err'); } });
@@ -391,9 +410,9 @@
         <div class="p-table-wrap"><table class="p-table p-team"><thead><tr><th>Name</th><th>Username</th><th>Email</th><th>Role</th><th>Status</th><th>Open enquiries</th><th>Last login</th><th></th></tr></thead><tbody>
         ${users.map((u) => `<tr class="${u.active ? '' : 'is-suspended'}"><td><span class="p-avatar sm">${esc(initials(u.name))}</span> ${esc(u.name)}${u.id === ME.id ? ' <small class="p-muted">(you)</small>' : ''}</td>
           <td>${u.username ? esc(u.username) : '<span class="p-muted">—</span>'}</td><td>${u.email ? esc(u.email) : '<span class="p-muted">—</span>'}</td>
-          <td>${u.superAdmin ? '<span class="p-badge" style="--bc:#8E5CF5">★ Super admin</span>' : u.role === 'admin' ? 'Admin' : 'Tele-caller'}</td>
+          <td>${u.superAdmin ? '<span class="p-badge" style="--bc:#8E5CF5">★ Super admin</span>' : esc(roleLabel(u))}</td>
           <td>${u.active ? '<span class="p-badge" style="--bc:#22B45A">Active</span>' : `<span class="p-badge" style="--bc:#E3342F">Suspended</span>${u.suspendedAt ? `<br><small class="p-muted">${fmtDate(u.suspendedAt, false)}</small>` : ''}`}</td>
-          <td>${openOf(u.id)}</td><td>${u.lastLoginAt ? ago(u.lastLoginAt) : '—'}</td>
+          <td>${u.role === 'engineer' ? '<small class="p-muted">—</small>' : openOf(u.id)}</td><td>${u.lastLoginAt ? ago(u.lastLoginAt) : '—'}</td>
           <td class="p-actions-cell">${canManage(u) ? `<button class="p-btn sm" data-edit="${u.id}">Edit</button>` : '<small class="p-muted">Protected</small>'}
             ${u.id === ME.id || u.superAdmin || !canManage(u) ? '' : u.active ? `<button class="p-btn sm p-btn-danger" data-suspend="${u.id}">Suspend</button>` : `<button class="p-btn sm p-btn-ok" data-activate="${u.id}">Reactivate</button>`}
             ${isSuper() && !u.superAdmin && u.id !== ME.id ? `<button class="p-btn sm p-btn-ghost-danger" data-delete="${u.id}">Delete</button>` : ''}</td></tr>`).join('')}
@@ -406,7 +425,7 @@
         <div class="p-form-row"><label>Full name*<input name="name" value="${esc(u.name || '')}" required></label><label>Phone<input name="phone" value="${esc(u.phone || '')}"></label></div>
         <div class="p-form-row"><label>Username<input name="username" value="${esc(u.username || '')}" autocomplete="off" placeholder="e.g. rashmi" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}"></label>
           <label>Email<input name="email" type="email" value="${esc(u.email || '')}" autocomplete="off"></label></div>
-        <div class="p-form-row"><label>Role<select name="role" ${u.id === ME.id || u.superAdmin ? 'disabled' : ''}>${u.superAdmin ? '<option>Super admin</option>' : `<option value="telecaller" ${u.role !== 'admin' ? 'selected' : ''}>Tele-caller</option>${isSuper() || u.role === 'admin' ? `<option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>` : ''}`}</select></label>
+        <div class="p-form-row"><label>Role<select name="role" ${u.id === ME.id || u.superAdmin ? 'disabled' : ''}>${u.superAdmin ? '<option>Super admin</option>' : `<option value="telecaller" ${u.role !== 'admin' && u.role !== 'engineer' ? 'selected' : ''}>Tele-caller (enquiries)</option><option value="engineer" ${u.role === 'engineer' ? 'selected' : ''}>Field engineer (complaints only)</option>${isSuper() || u.role === 'admin' ? `<option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>` : ''}`}</select></label>
           <label>${u.id ? 'New password <small>(leave empty to keep)</small>' : 'Password* <small>(min 8 characters)</small>'}<input name="password" type="password" autocomplete="new-password" ${u.id ? '' : 'required minlength="8"'}></label></div>
         <button class="p-btn p-btn-primary" type="submit">${u.id ? 'Save changes' : 'Create user'}</button>
       </form>`;
@@ -1064,15 +1083,27 @@
     $('#pwForm').addEventListener('submit', async (ev) => { ev.preventDefault(); try { await api('/auth/password', { method: 'POST', body: Object.fromEntries(new FormData(ev.target)) }); ev.target.reset(); toast('Password updated'); } catch (err) { toast(err.message, 'err'); } });
   }
 
+  /* ---------------- shared with complaints.js ---------------- */
+  function topButton() {
+    const svc = isEngineer() || /^#\/(complaints?|cdash|reports|csettings)/.test(location.hash);
+    $('#newEnquiry span').textContent = svc ? 'Register complaint' : 'New enquiry';
+  }
+  window.MMXP = {
+    $, $$, esc, icon, toast, openModal, closeModal, fmtDate, ago, initials, api, setTitle, chartDefaults, charts, route,
+    get view() { return view; }, me: () => ME, refreshCounts,
+  };
+
   /* ---------------- boot ---------------- */
   (async () => {
+    // complaints.js loads after this file: wait until every script has run
+    await new Promise((r) => (document.readyState === 'loading' ? addEventListener('DOMContentLoaded', r) : r()));
     try { ME = (await api('/auth/me')).user; } catch (e) {
       if (e.message !== 'Signed out') $('#boot').innerHTML = '<div class="p-card p-empty" style="max-width:420px">The enquiry portal server is not reachable from this address. Please open the portal from the Motamax app server.</div>';
       return;
     }
     $('#boot').remove(); $('#shell').hidden = false;
     syncTheme(); renderNav(); refreshCounts(); refreshTraffic();
-    if (!location.hash) location.hash = isAdmin() ? '#/dashboard' : '#/pool';
+    if (!location.hash) location.hash = isEngineer() ? '#/complaints' : isAdmin() ? '#/dashboard' : '#/pool';
     route();
     setInterval(() => { refreshCounts(); refreshTraffic(); }, 60000);
   })();

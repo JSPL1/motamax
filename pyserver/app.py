@@ -24,7 +24,7 @@ from flask import Flask, request, jsonify, send_file, send_from_directory, redir
 from werkzeug.security import safe_join  # noqa: E402
 
 from . import security as sec  # noqa: E402
-from . import activity, geoip, mailer, media  # noqa: E402
+from . import activity, complaints, geoip, mailer, media  # noqa: E402
 from .store import create_store  # noqa: E402
 
 PROD = os.environ.get('NODE_ENV') == 'production' or os.environ.get('APP_ENV') == 'production'
@@ -36,7 +36,8 @@ TYPES = {
     'quote': 'Request a quotation', 'survey': 'Free site survey', 'callback': 'Call-back request',
     'support': 'AMC / service support', 'brochure': 'Brochure request', 'partner': 'Vendor / partner', 'general': 'General enquiry',
 }
-PAGES = {'index', 'about', 'services', 'industries', 'stories', 'clients', 'work', 'contact', 'login'}
+PAGES = {'index', 'about', 'services', 'solutions', 'maxtap', 'industries', 'stories', 'clients', 'work', 'contact', 'login'}
+ROLES = ('admin', 'telecaller', 'engineer')
 
 # some hosts lack these in their mime tables; nosniff would then block the images
 mimetypes.add_type('image/webp', '.webp')
@@ -90,7 +91,7 @@ def body():
 def public_user(u):
     return {'id': u['id'], 'name': u['name'], 'username': u.get('username') or '', 'email': u.get('email') or '',
             'suspendedAt': u.get('suspendedAt'), 'phone': u.get('phone') or '', 'role': u['role'], 'active': u['active'],
-            'superAdmin': bool(u.get('superAdmin')),
+            'superAdmin': bool(u.get('superAdmin')), 'availability': u.get('availability') or 'available',
             'createdAt': u.get('createdAt'), 'lastLoginAt': u.get('lastLoginAt')}
 
 
@@ -130,7 +131,7 @@ def force_https():
 def csrf_guard():
     if not request.path.startswith('/api') or request.method in ('GET', 'HEAD', 'OPTIONS'):
         return None
-    if request.path == '/api/media' and request.method == 'PUT':
+    if request.method == 'PUT' and (request.path == '/api/media' or re.match(r'^/api/complaints/[A-Za-z0-9_-]+/photos$', request.path)):
         return None if same_origin() is True else (jsonify(error='Cross-origin upload blocked'), 403)
     if not request.is_json:
         return jsonify(error='JSON body required'), 415
@@ -206,6 +207,14 @@ def require_user():
     u = current_user()
     if not u:
         raise ApiError(401, 'Please log in')
+    return u
+
+
+def require_crm():
+    """Enquiry CRM: admins and tele-callers (field engineers only use the Complaints module)."""
+    u = require_user()
+    if u['role'] == 'engineer':
+        raise ApiError(403, 'Field engineers use the Complaints module.')
     return u
 
 
@@ -428,7 +437,7 @@ def summary(e):
 
 @app.get('/api/enquiries')
 def list_enquiries():
-    u = require_user()
+    u = require_crm()
     scope = request.args.get('scope') or ('all' if u['role'] == 'admin' else 'mine')
     q = clean(request.args.get('q'), 80).lower()
     lst = [e for e in store.all('enquiries') if can_see(u, e)]
@@ -453,7 +462,7 @@ def list_enquiries():
 
 @app.post('/api/enquiries/manual')
 def manual_enquiry():
-    u = require_user()
+    u = require_crm()
     b = body()
     t = b.get('type') if b.get('type') in TYPES else 'general'
     e = {'name': clean(b.get('name'), 120), 'org': clean(b.get('org'), 160), 'email': clean(b.get('email'), 160).lower(), 'phone': clean(b.get('phone'), 40),
@@ -489,7 +498,7 @@ def export_csv():
 
 @app.get('/api/enquiries/<eid>')
 def get_enquiry(eid):
-    u = require_user()
+    u = require_crm()
     e = store.get('enquiries', eid)
     if not e or not can_see(u, e):
         raise ApiError(404, 'Enquiry not found')
@@ -518,12 +527,12 @@ def claim(eid, u):
 
 @app.post('/api/enquiries/<eid>/claim')
 def claim_route(eid):
-    return jsonify(enquiry=claim(eid, require_user()))
+    return jsonify(enquiry=claim(eid, require_crm()))
 
 
 @app.post('/api/enquiries/<eid>/release')
 def release(eid):
-    u = require_user()
+    u = require_crm()
     denied = {}
 
     def fn(d):
@@ -563,7 +572,7 @@ def assign(eid):
 
 @app.patch('/api/enquiries/<eid>')
 def update_enquiry(eid):
-    u = require_user()
+    u = require_crm()
     b = body()
     denied = {}
 
@@ -609,7 +618,7 @@ def delete_enquiry(eid):
 
 @app.post('/api/enquiries/<eid>/email')
 def email_enquiry(eid):
-    u = require_user()
+    u = require_crm()
     e = store.get('enquiries', eid)
     if not e or not can_see(u, e):
         raise ApiError(404, 'Enquiry not found')
@@ -697,7 +706,7 @@ def build_stats(lst, users):
 
 @app.get('/api/stats')
 def stats():
-    u = require_user()
+    u = require_crm()
     all_e = store.all('enquiries')
     if u['role'] == 'admin':
         return jsonify(build_stats(all_e, store.all('users')))
@@ -708,7 +717,7 @@ def stats():
 
 @app.get('/api/meta')
 def meta():
-    require_user()
+    require_crm()
     return jsonify(statuses=STATUSES, types=TYPES)
 
 
@@ -723,12 +732,12 @@ def list_users():
 
 
 def can_manage(actor, target):
-    """Super admin: anyone. Admin: tele-callers only. The super admin account can only be managed by itself."""
+    """Super admin: anyone. Admin: tele-callers and field engineers. The super admin account can only be managed by itself."""
     if target.get('superAdmin'):
         return actor['id'] == target['id']
     if actor.get('superAdmin'):
         return True
-    return target['role'] == 'telecaller' or actor['id'] == target['id']
+    return target['role'] in ('telecaller', 'engineer') or actor['id'] == target['id']
 
 
 def release_open_enquiries(user_doc, actor, reason):
@@ -770,7 +779,7 @@ def create_user():
     if email and any(x.get('email') == email or x.get('username') == email for x in allu):
         raise ApiError(409, 'A user with this email already exists.')
     u = {'id': sec.new_id(), 'name': clean(b['name'], 120), 'username': username, 'email': email, 'phone': clean(b.get('phone'), 40),
-         'role': 'admin' if b.get('role') == 'admin' else 'telecaller', 'active': True, 'passHash': sec.hash_password(b['password']), 'createdAt': now()}
+         'role': b.get('role') if b.get('role') in ROLES else 'telecaller', 'active': True, 'passHash': sec.hash_password(b['password']), 'createdAt': now()}
     store.insert('users', u)
     return jsonify(user=public_user(u)), 201
 
@@ -814,7 +823,7 @@ def update_user(uid):
             u['email'] = lc(b['email'])
         if not u.get('username') and not u.get('email'):
             return None
-        if b.get('role') in ('admin', 'telecaller') and not u.get('superAdmin'):
+        if b.get('role') in ROLES and not u.get('superAdmin'):
             u['role'] = b['role']
         if isinstance(b.get('active'), bool) and b['active'] != u['active'] and not u.get('superAdmin'):
             u['active'] = b['active']
@@ -1120,6 +1129,35 @@ def test_mail():
     to = clean(body().get('to') or u.get('email'), 160)
     sent = mailer.send(store, to, 'Motamax portal — test email', 'This is a test email from the Motamax enquiry portal.\n\nIf you can read this, SMTP is working.', sender_name=u['name']) if is_email(to) else None
     return jsonify(ok=True, **v, sentTo=to if sent else None, savedToSent=bool(sent and sent['savedToSent']), imapError=sent['imapError'] if sent else None)
+
+
+# ---------------- complaints (service tickets) ----------------
+def notify_assignment(c, engineer, actor):
+    """Email the engineer when a complaint is assigned (only if SMTP is configured and they have an email)."""
+    if not engineer or not engineer.get('email') or engineer['id'] == actor['id']:
+        return
+    s = mailer.load_settings(store)
+    if not mailer.is_configured(s):
+        return
+    subject = f"Complaint {c['ref']} assigned to you — {c['customer']}"
+    text = (f"Dear {engineer['name']},\n\nComplaint {c['ref']} has been assigned to you by {actor['name']}.\n\n"
+            f"Customer: {c['customer']}{' — ' + c['site'] if c.get('site') else ''}\nPriority: {complaints.PRIORITY_LABEL.get(c['priority'], c['priority'])}\n"
+            f"System: {c.get('category') or ''} {c.get('assetName') or ''}\nFault: {c['title']}\n"
+            f"Contact: {c.get('contactName') or ''} {c.get('contactPhone') or ''}\n\n"
+            f"Please acknowledge and plan the visit in the portal:\n{request.host_url}portal/#/complaint/{c['id']}\n\nMotamax Service Desk")
+
+    def bg():
+        try:
+            mailer.send(store, engineer['email'], subject, text)
+        except Exception as ex:  # noqa: BLE001
+            app.logger.warning('Assignment email failed: %s', ex)
+    threading.Thread(target=bg, daemon=True).start()
+
+
+complaints.init(app, store, {
+    'ApiError': ApiError, 'require_user': require_user, 'clean': clean, 'clean_multiline': clean_multiline, 'now': now,
+    'body': body, 'parse_iso': parse_iso, 'new_id': sec.new_id, 'is_email': is_email, 'notify': notify_assignment,
+})
 
 
 @app.route('/api/<path:_>', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
