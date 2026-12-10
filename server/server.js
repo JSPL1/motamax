@@ -120,7 +120,7 @@ const requireUser = wrap(async (req, res, next) => {
 const requireCrm = (req, res, next) => (FIELD_ROLES.includes(req.user?.role) ? next(fail(403, 'Field engineers and clients use the Complaints module.')) : next());
 const requireAdmin = (req, res, next) => (req.user?.role === 'admin' ? next() : next(fail(403, 'Admins only')));
 const publicUser = (u) => ({ id: u.id, name: u.name, username: u.username || '', email: u.email || '', suspendedAt: u.suspendedAt || null, phone: u.phone || '', role: u.role, active: u.active, superAdmin: Boolean(u.superAdmin), availability: u.availability || 'available', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt || null,
-  owner: Boolean(u.owner), ...Object.fromEntries([...Object.keys(PROFILE), ...Object.keys(PROFILE_MULTI)].map((k) => [k, u[k] || ''])), fixedEngineerIds: u.fixedEngineerIds || [], skills: u.skills || [] });
+  owner: Boolean(u.owner), ...Object.fromEntries([...Object.keys(PROFILE), ...Object.keys(PROFILE_MULTI)].map((k) => [k, u[k] || ''])), fixedEngineerIds: u.fixedEngineerIds || [], level2EngineerIds: u.level2EngineerIds || [], skills: u.skills || [] });
 async function profileFrom(b) {
   const out = {};
   for (const [k, n] of Object.entries(PROFILE)) if (k in b) out[k] = clean(b[k], n);
@@ -132,9 +132,12 @@ async function profileFrom(b) {
   }
   for (const k of ['contractFrom', 'contractTo']) if (out[k] && !/^\d{4}-\d{2}-\d{2}$/.test(out[k])) throw fail(400, 'Contract dates: use the date picker.');
   if (out.gstin) { out.gstin = out.gstin.toUpperCase(); if (!/^[0-9A-Z]{15}$/.test(out.gstin)) throw fail(400, 'GSTIN must be 15 letters / digits.'); }
-  if ('fixedEngineerIds' in b) {
-    const engs = new Set((await store.all('users')).filter((x) => ['engineer', 'admin'].includes(x.role)).map((x) => x.id));
-    out.fixedEngineerIds = [...new Set((b.fixedEngineerIds || []).map(String))].slice(0, 5).filter((x) => engs.has(x));
+  // Level 1 engineers (fixedEngineerIds) get the client's complaints first; Level 2 engineers take escalations
+  let engs = null;
+  for (const k of ['fixedEngineerIds', 'level2EngineerIds']) {
+    if (!(k in b)) continue;
+    engs = engs || new Set((await store.all('users')).filter((x) => ['engineer', 'admin'].includes(x.role)).map((x) => x.id));
+    out[k] = [...new Set((b[k] || []).map(String))].filter((x) => engs.has(x)).slice(0, 5);
   }
   if ('skills' in b) out.skills = (b.skills || []).map((x) => clean(x, 80)).slice(0, 30);
   return out;
@@ -256,9 +259,16 @@ async function sendResetLink(target, actorName) {
   if (!target.email) return { sent: false, link };
   const key = mailer.isConfigured(await mailer.loadSettings(store, 'mail-complaints')) ? 'mail-complaints' : 'mail';
   if (!mailer.isConfigured(await mailer.loadSettings(store, key))) return { sent: false, link };
-  const text = `Dear ${target.name},\n\nA password reset was requested for your Motamax portal account${actorName ? ' by ' + actorName : ''}.\n\n`
-    + `Set a new password here (the link works once and expires in ${RESET_TTL_H} hours):\n${link}\n\nYour login: ${target.username || target.email}\n\nIf you did not ask for this, you can ignore this email.\n\nMotamax Service Desk`;
-  try { await mailer.send(store, { to: target.email, subject: 'Reset your Motamax portal password', text, key }); return { sent: true, link }; }
+  const login = [...new Set([target.email, target.username].filter(Boolean))].join(' or ');
+  // an account that has never logged in gets a welcome with the link to set its first password
+  const welcome = actorName && !target.lastLoginAt;
+  const subject = welcome ? 'Your Motamax service portal login' : 'Reset your Motamax portal password';
+  const text = welcome
+    ? `Dear ${target.name},\n\nA login has been created for you${target.company ? ' (' + target.company + ')' : ''} on the Motamax service portal, where you can register complaints and follow them until they are resolved.\n\n`
+      + `Set your password here (the link works once and expires in ${RESET_TTL_H} hours):\n${link}\n\nYour login: ${login}\n\nMotamax Service Desk`
+    : `Dear ${target.name},\n\nA password reset was requested for your Motamax portal account${actorName ? ' by ' + actorName : ''}.\n\n`
+      + `Set a new password here (the link works once and expires in ${RESET_TTL_H} hours):\n${link}\n\nYour login: ${login}\n\nIf you did not ask for this, you can ignore this email.\n\nMotamax Service Desk`;
+  try { await mailer.send(store, { to: target.email, subject, text, key }); return { sent: true, link }; }
   catch (e) { console.warn('[mail] reset email failed:', e.message); return { sent: false, link }; }
 }
 app.post('/api/auth/forgot', limiter(5, 15 * 60 * 1000), wrap(async (req, res) => {
@@ -577,6 +587,76 @@ app.delete('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) =>
   await store.remove('users', target.id);
   res.json({ ok: true, released });
 }));
+/* Bulk add / update client logins from a spreadsheet. rows: [{company, name, phone, email, ..., level1, level2}].
+   dryRun only checks. A client whose mobile number or email already exists is updated, not duplicated. */
+const IMPORT_FIELDS = ['company', 'name', 'phone', 'email', ...Object.keys(PROFILE), ...Object.keys(PROFILE_MULTI)];
+app.post('/api/users/import', requireUser, requireAdmin, wrap(async (req, res) => {
+  const b = req.body || {};
+  const rows = Array.isArray(b.rows) ? b.rows : [];
+  if (!rows.length) throw fail(400, 'No rows to import.');
+  if (rows.length > 1000) throw fail(400, 'Import at most 1000 clients at a time.');
+  const dry = Boolean(b.dryRun);
+  const users = await store.all('users');
+  const engs = users.filter((x) => ['engineer', 'admin'].includes(x.role) && x.active);
+  const findEngs = (txt) => {
+    const ids = []; const bad = [];
+    for (const part of String(txt ?? '').split(/[;,/\n]+/)) {
+      const p = part.trim().toLowerCase(); if (!p) continue;
+      const m = engs.find((e) => (phone10(p) && phone10(e.phone) === phone10(p)) || (e.email || '') === p || e.name.trim().toLowerCase() === p || (e.username || '') === p);
+      if (m) ids.push(m.id); else bad.push(part.trim());
+    }
+    return { ids, bad };
+  };
+  const results = []; const seen = new Set(); const toLink = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] && typeof rows[i] === 'object' ? rows[i] : {};
+    const out = { row: i + 1, company: clean(r.company, 160), name: clean(r.name, 120) };
+    try {
+      const email = clean(r.email, 160).toLowerCase(); const mob = phone10(r.phone);
+      if (!out.company) throw fail(400, 'Company name is missing.');
+      if (!out.name) throw fail(400, 'Contact person is missing.');
+      if (!mob) throw fail(400, 'Mobile number must have 10 digits.');
+      if (!email || !isEmail(email)) throw fail(400, 'A valid email is required.');
+      if (seen.has(mob) || seen.has(email)) throw fail(400, 'Same mobile number or email as an earlier row.');
+      seen.add(mob); seen.add(email);
+      const data = Object.fromEntries(IMPORT_FIELDS.filter((k) => r[k] !== undefined && r[k] !== null && r[k] !== '').map((k) => [k, r[k]]));
+      const l1 = findEngs(r.level1); const l2 = findEngs(r.level2);
+      if (l1.bad.length || l2.bad.length) throw fail(400, `Engineer not found: ${[...l1.bad, ...l2.bad].join(', ')} (use the engineer's mobile, email or exact name).`);
+      if (l1.ids.length) data.fixedEngineerIds = l1.ids;
+      if (l2.ids.length) data.level2EngineerIds = l2.ids;
+      const prof = await profileFrom(data);
+      const same = users.filter((x) => x.username === mob || x.email === email || x.username === email);
+      if (same.some((x) => x.role !== 'client')) throw fail(409, 'This mobile number or email belongs to a staff or engineer login.');
+      if (new Set(same.map((x) => x.id)).size > 1) throw fail(409, 'The mobile number and email belong to two different clients.');
+      out.action = same.length ? 'update' : 'create';
+      out.level1 = engs.filter((e) => l1.ids.includes(e.id)).map((e) => e.name);
+      out.level2 = engs.filter((e) => l2.ids.includes(e.id)).map((e) => e.name);
+      if (!dry) {
+        const fields = { name: out.name, phone: clean(r.phone, 40), email, username: mob, ...prof };
+        let doc;
+        if (same.length) doc = await store.update('users', same[0].id, (d) => ({ ...d, ...fields }));
+        else {
+          doc = { id: sec.newId(), role: 'client', active: true, createdAt: now(), createdBy: req.user.name, passHash: sec.hashPassword(crypto.randomBytes(18).toString('base64url')), ...fields };
+          await store.insert('users', doc); users.push(doc); toLink.push(doc);
+        }
+        out.id = doc.id;
+      }
+      out.ok = true;
+    } catch (e) {
+      if (!e.status) throw e;
+      out.ok = false; out.error = e.message;
+    }
+    results.push(out);
+  }
+  const resp = { results, created: results.filter((x) => x.ok && x.action === 'create').length, updated: results.filter((x) => x.ok && x.action === 'update').length,
+    failed: results.filter((x) => !x.ok).length, dryRun: dry, linksQueued: 0 };
+  if (!dry && b.sendLinks && toLink.length) {
+    const name = req.user.name;
+    (async () => { for (const u of toLink) { try { await sendResetLink(u, name); } catch (e) { console.warn('[mail] welcome email failed:', e.message); } } })();
+    resp.linksQueued = toLink.length;
+  }
+  res.json(resp);
+}));
 app.post('/api/users/:id/reset-link', requireUser, requireAdmin, wrap(async (req, res) => {
   const target = await store.get('users', req.params.id);
   if (!target) throw fail(404, 'User not found');
@@ -805,17 +885,20 @@ async function complaintMailMessages(event, c, actor, cfg, link) {
     resolved: [`Complaint ${c.ref} resolved`, `Your complaint has been resolved.\n\n${facts}Action taken: ${c.actionTaken || ''}\nResolved: ${CX.fmtIst(c.resolvedAt)}\n\nPlease confirm in the portal (Confirm & close) or reply to this email if the problem is not fixed.`],
     closed: [`Complaint ${c.ref} closed`, `Your complaint has been closed. Thank you for confirming.\n\n${facts}${c.rating ? `Rating: ${c.rating}/5\n` : ''}`],
   }[event];
+  const esc = (c.escalations || []).slice(-1)[0] || {};
   const engTxt = {
     assigned: [`Complaint ${c.ref} assigned to you — ${c.customer}`, `Complaint ${c.ref} has been assigned to you by ${actor.name}.\n\n${facts}Contact: ${c.contactName || ''} ${c.contactPhone || ''}\nAddress: ${c.address || ''}\nDescription: ${c.description || '—'}\n\nPlease acknowledge and plan the visit.`],
     resolved: [`Complaint ${c.ref} marked resolved`, `Complaint ${c.ref} was marked resolved by ${actor.name}.\n\n${facts}`],
     closed: [`Complaint ${c.ref} closed`, `Complaint ${c.ref} has been closed by ${actor.name}.\n\n${facts}${c.rating ? `Customer rating: ${c.rating}/5\n` : ''}`],
+    escalated: [`Escalated (Level ${esc.level || 2}): complaint ${c.ref} — ${c.customer}`,
+      `Complaint ${c.ref} has been escalated to Level ${esc.level || 2} by ${actor.name}.\n\nReason: ${esc.note || ''}\n\n${facts}Engineer on it: ${engLine || 'not assigned'}\nContact: ${c.contactName || ''} ${c.contactPhone || ''}\nAddress: ${c.address || ''}\nDescription: ${c.description || '—'}\n\nPlease take this up as the Level 2 engineer for this client.`],
   }[event];
   const out = []; const seen = new Set();
   const add = (to, name, subj, txt) => {
     to = String(to || '').trim().toLowerCase();
     if (to && isEmail(to) && !seen.has(to)) { seen.add(to); out.push([to, subj, `Dear ${name},\n\n${txt}\n\nTrack it here: ${link}\n\nMotamax Service Desk`]); }
   };
-  if (cfg.mailClient) {
+  if (cfg.mailClient && clientTxt) {
     if (client) {
       add(client.email, client.name, ...clientTxt);
       for (const cc of String(client.ccEmails || '').split(',')) add(cc, client.company || client.name, ...clientTxt);
@@ -824,6 +907,7 @@ async function complaintMailMessages(event, c, actor, cfg, link) {
   }
   if (cfg.mailEngineer && engTxt && !(eng && eng.id === actor.id)) {
     if (eng) add(eng.email, eng.name, ...engTxt);
+    if (event === 'escalated') for (const sid of (client && client.level2EngineerIds) || []) { const x = users[sid]; if (x && x.id !== actor.id) add(x.email, x.name, ...engTxt); }
     if (event === 'assigned') for (const sid of c.supportIds || []) { const x = users[sid]; if (x) add(x.email, x.name, `Complaint ${c.ref}: you are support engineer`, engTxt[1]); }
   }
   for (const d of String(cfg.mailDesk || '').split(',')) add(d, 'Service desk', `[${event[0].toUpperCase() + event.slice(1)}] ${c.ref} — ${c.customer}`, `${facts}Engineer: ${engLine || 'not assigned'}\nBy: ${actor.name}`);

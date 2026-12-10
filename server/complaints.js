@@ -68,7 +68,7 @@ const DEFAULT_TYPES = [
   ['pm-visit', 'Preventive maintenance visit request', 'Other', 'P4', false],
   ['other', 'Other issue', 'Other', 'P3', false],
 ];
-const MAIL_EVENTS = ['registered', 'assigned', 'resolved', 'closed'];
+const MAIL_EVENTS = ['registered', 'assigned', 'escalated', 'resolved', 'closed'];
 const PRIORITY_LABEL = { P1: 'P1 · Critical', P2: 'P2 · High', P3: 'P3 · Medium', P4: 'P4 · Low' };
 const PHOTO_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const MAX_PHOTO = 8 * 1024 * 1024;
@@ -86,10 +86,17 @@ module.exports = function initComplaints(app, store, h) {
   const PHOTO_DIR = path.join(dataDir, 'complaint-photos');
   const isAdmin = (u) => u.role === 'admin';
   const onTeam = (u, c) => c.engineerId === u.id || (c.supportIds || []).includes(u.id);
-  const canView = (u, c) => (u.role === 'client' ? c.clientId === u.id : ['admin', 'telecaller'].includes(u.role) || onTeam(u, c) || c.createdBy === u.id);
+  // cmap: clientId -> client, so Level 1 / Level 2 engineers of a client see all of that client's complaints
+  const canView = (u, c, cmap) => {
+    if (u.role === 'client') return c.clientId === u.id;
+    if (['admin', 'telecaller'].includes(u.role) || onTeam(u, c) || c.createdBy === u.id) return true;
+    const cl = cmap && c.clientId && cmap[c.clientId];
+    return Boolean(cl && [...(cl.fixedEngineerIds || []), ...(cl.level2EngineerIds || [])].includes(u.id));
+  };
+  const clientMap = async (u) => (u.role === 'engineer' || u.role === 'admin' ? Object.fromEntries((await store.all('users')).filter((x) => x.role === 'client').map((x) => [x.id, x])) : null);
   const clientCard = (x) => ({ id: x.id, name: x.name, company: x.company || '', phone: x.phone || '', email: x.email || '',
     address: [x.address, x.city, x.state, x.pincode].filter(Boolean).join(', '),
-    sites: String(x.sites || '').split('\n').map((l) => l.trim()).filter(Boolean), contract: x.contract || '', fixedEngineerIds: x.fixedEngineerIds || [] });
+    sites: String(x.sites || '').split('\n').map((l) => l.trim()).filter(Boolean), contract: x.contract || '', fixedEngineerIds: x.fixedEngineerIds || [], level2EngineerIds: x.level2EngineerIds || [] });
 
   async function loadSettings() {
     const doc = (await store.get('settings', 'complaints')) || {};
@@ -101,7 +108,7 @@ module.exports = function initComplaints(app, store, h) {
   }
   async function getOr404(id, u) {
     const c = await store.get('complaints', id);
-    if (!c || !canView(u, c)) throw fail(404, 'Complaint not found');
+    if (!c || !canView(u, c, await clientMap(u))) throw fail(404, 'Complaint not found');
     return c;
   }
   function setState(d, status, party) {
@@ -229,7 +236,8 @@ module.exports = function initComplaints(app, store, h) {
   };
   app.get('/api/complaints', requireUser, wrap(async (req, res) => {
     const u = req.user;
-    let list = (await store.all('complaints')).filter((c) => canView(u, c));
+    const cmap = await clientMap(u);
+    let list = (await store.all('complaints')).filter((c) => canView(u, c, cmap));
     if (req.query.scope === 'mine') list = list.filter((c) => onTeam(u, c) || c.createdBy === u.id);
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     res.json({ complaints: list.map(summary) });
@@ -286,14 +294,15 @@ module.exports = function initComplaints(app, store, h) {
     log(doc, u, 'created', `Registered by ${u.name}${rep ? ' · repeat of ' + rep.ref : ''}`);
     await store.insert('complaints', doc);
     if (h.notify) h.notify('registered', doc, u);
+    // Level 1 engineer first; if none is active, the Level 2 engineer
     let fixed = null;
-    for (const id of (client && client.fixedEngineerIds) || []) {
+    for (const id of client ? [...(client.fixedEngineerIds || []), ...(client.level2EngineerIds || [])] : []) {
       const e = await store.get('users', id);
       if (e && e.active && ['engineer', 'admin'].includes(e.role)) { fixed = e; break; }
     }
     if (b.engineerId && isAdmin(u)) doc = await doAction(doc.id, u, { action: 'assign', engineerId: b.engineerId, plannedAt: b.plannedAt, note: '' });
     else if (u.role === 'engineer' && b.selfAssign) doc = await doAction(doc.id, u, { action: 'assign', engineerId: u.id, plannedAt: b.plannedAt, note: 'Self-assigned by engineer' }, true);
-    else if (fixed) doc = await doAction(doc.id, { id: '_auto', name: 'Auto-assign', role: 'system' }, { action: 'assign', engineerId: fixed.id, note: 'Fixed engineer for this client' }, true);
+    else if (fixed) doc = await doAction(doc.id, { id: '_auto', name: 'Auto-assign', role: 'system' }, { action: 'assign', engineerId: fixed.id, note: (client.fixedEngineerIds || []).includes(fixed.id) ? 'Level 1 engineer for this client' : 'Level 2 engineer for this client (no Level 1 available)' }, true);
     res.status(201).json({ complaint: doc });
   }));
 
@@ -346,6 +355,12 @@ module.exports = function initComplaints(app, store, h) {
         const s = await store.get('users', String(sid));
         if (s && s.active && s.id !== engTarget.id) support.push(s);
       }
+    }
+    let l2 = [];
+    if (a === 'escalate') {
+      const cur = await store.get('complaints', id);
+      const cl = cur && cur.clientId ? await store.get('users', cur.clientId) : null;
+      for (const i of (cl && cl.level2EngineerIds) || []) { const e = await store.get('users', i); if (e && e.active) l2.push(e); }
     }
     // pre-validate dates so the update function never throws mid-transaction
     const planned = b.plannedAt ? isoOrNull(b.plannedAt) : null;
@@ -464,7 +479,14 @@ module.exports = function initComplaints(app, store, h) {
         case 'escalate': {
           if (need(u.role !== 'client', 'Please add a note; the service desk will escalate it.') || state(OPEN.has(d.status), 'Only open complaints can be escalated.') || state(note, 'Describe why it is escalated.')) return null;
           const lvl = Math.max(1, Math.min(3, parseInt(b.level, 10) || 1));
-          const to = clean(b.to, 120);
+          let to = clean(b.to, 120);
+          if (lvl >= 2 && l2.length) {
+            // the client's Level 2 engineers join the complaint as support engineers
+            for (const e of l2) {
+              if (e.id !== d.engineerId && !(d.supportIds || []).includes(e.id)) { (d.supportIds = d.supportIds || []).push(e.id); (d.supportNames = d.supportNames || []).push(e.name); }
+            }
+            to = to || l2.map((e) => e.name).join(', ');
+          }
           (d.escalations = d.escalations || []).push({ at: t, by: u.id, byName: u.name, level: lvl, to, note });
           log(d, u, 'escalated', `Level ${lvl}${to ? ' to ' + to : ''} · ${note}`, { level: lvl });
           break;
@@ -494,7 +516,7 @@ module.exports = function initComplaints(app, store, h) {
     });
     if (err) throw fail(err[0], err[1]);
     if (!doc) throw fail(404, 'Complaint not found');
-    if (['assign', 'resolve', 'close'].includes(a) && h.notify) h.notify({ assign: 'assigned', resolve: 'resolved', close: 'closed' }[a], doc, u);
+    if (['assign', 'resolve', 'close', 'escalate'].includes(a) && h.notify) h.notify({ assign: 'assigned', resolve: 'resolved', close: 'closed', escalate: 'escalated' }[a], doc, u);
     return doc;
   }
 

@@ -395,6 +395,165 @@
     });
   }
 
+  /* ---------------- bulk client import (Excel .xlsx, CSV or pasted from Excel) ---------------- */
+  const IMPORT_COLS = [
+    ['company', 'Company name*', ['company', 'companyname', 'client', 'clientname', 'customer', 'customername', 'organisation', 'organization']],
+    ['name', 'Contact person*', ['contactperson', 'contact', 'name', 'contactname', 'person']],
+    ['phone', 'Mobile*', ['mobile', 'mobileno', 'mobilenumber', 'phone', 'phoneno', 'phonenumber', 'contactno', 'contactnumber', 'cell']],
+    ['email', 'Email*', ['email', 'emailid', 'mail', 'mailid', 'emailaddress']],
+    ['designation', 'Designation', ['designation', 'role', 'title']],
+    ['altPhone', 'Alternate phone', ['alternatephone', 'altphone', 'alternatemobile', 'phone2', 'landline']],
+    ['gstin', 'GSTIN', ['gstin', 'gst', 'gstno', 'gstnumber']],
+    ['address', 'Address', ['address', 'address1', 'addressline', 'street']],
+    ['city', 'City', ['city', 'town', 'district']],
+    ['state', 'State', ['state']],
+    ['pincode', 'PIN code', ['pincode', 'pin', 'zip', 'postcode', 'postalcode']],
+    ['sites', 'Sites (separate with |)', ['sites', 'site', 'locations', 'location', 'sitessepratewith', 'sitesseparatewith']],
+    ['contract', 'Contract (AMC / CMC / Warranty …)', ['contract', 'contracttype', 'amc']],
+    ['contractFrom', 'Contract from (DD-MM-YYYY)', ['contractfrom', 'from', 'startdate', 'amcfrom', 'contractstart']],
+    ['contractTo', 'Contract to (DD-MM-YYYY)', ['contractto', 'to', 'enddate', 'amcto', 'contractend', 'expiry']],
+    ['ccEmails', 'CC emails', ['ccemails', 'cc', 'ccemail']],
+    ['level1', 'Level 1 engineer', ['level1engineer', 'level1', 'l1', 'l1engineer', 'engineer', 'fixedengineer']],
+    ['level2', 'Level 2 engineer', ['level2engineer', 'level2', 'l2', 'l2engineer', 'escalationengineer', 'seniorengineer']],
+    ['notes', 'Notes', ['notes', 'remarks', 'note', 'remark']],
+  ];
+  const normH = (h) => String(h || '').toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9]/g, '');
+  function parseDelimited(text) {
+    text = text.replace(/^\uFEFF/, '');
+    const first = text.split(/\r?\n/)[0] || '';
+    const d = first.includes('\t') ? '\t' : (first.split(';').length > first.split(',').length ? ';' : ',');
+    const rows = []; let row = []; let cell = ''; let q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+      else if (ch === '"' && cell === '') q = true;
+      else if (ch === d) { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    return rows;
+  }
+  async function readXlsx(buf) {
+    // an .xlsx is a zip: read the central directory, inflate the first sheet and the shared strings
+    const dv = new DataView(buf); const u8 = new Uint8Array(buf);
+    let eocd = -1; for (let i = buf.byteLength - 22; i >= 0; i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('This is not an Excel .xlsx file.');
+    const files = {}; let p = dv.getUint32(eocd + 16, true); const n = dv.getUint16(eocd + 10, true);
+    for (let k = 0; k < n; k++) {
+      const method = dv.getUint16(p + 10, true); const csize = dv.getUint32(p + 20, true);
+      const nl = dv.getUint16(p + 28, true); const el = dv.getUint16(p + 30, true); const cl = dv.getUint16(p + 32, true); const lho = dv.getUint32(p + 42, true);
+      files[new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl))] = { method, csize, lho };
+      p += 46 + nl + el + cl;
+    }
+    const read = async (name) => {
+      const f = files[name]; if (!f) return null;
+      const start = f.lho + 30 + dv.getUint16(f.lho + 26, true) + dv.getUint16(f.lho + 28, true);
+      const data = u8.subarray(start, start + f.csize);
+      if (f.method === 0) return new TextDecoder().decode(data);
+      const ds = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new Response(ds).text();
+    };
+    const xml = (s) => new DOMParser().parseFromString(s, 'application/xml');
+    const sst = await read('xl/sharedStrings.xml');
+    const strings = sst ? [...xml(sst).getElementsByTagName('si')].map((si) => [...si.getElementsByTagName('t')].map((t) => t.textContent).join('')) : [];
+    const sheetName = Object.keys(files).filter((f) => /^xl\/worksheets\/sheet\d+\.xml$/.test(f)).sort((a, b) => parseInt(a.match(/\d+/)[0], 10) - parseInt(b.match(/\d+/)[0], 10))[0];
+    if (!sheetName) throw new Error('No worksheet found in this file.');
+    const doc = xml(await read(sheetName));
+    const rows = [];
+    for (const r of doc.getElementsByTagName('row')) {
+      const row = [];
+      for (const c of r.getElementsByTagName('c')) {
+        const ref = c.getAttribute('r') || ''; const col = ref.replace(/\d+/g, '').split('').reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+        const t = c.getAttribute('t'); const v = c.getElementsByTagName('v')[0]?.textContent ?? '';
+        let val = t === 's' ? strings[+v] ?? '' : t === 'inlineStr' ? [...c.getElementsByTagName('t')].map((x) => x.textContent).join('') : v;
+        row[col >= 0 ? col : row.length] = val;
+      }
+      rows[(+r.getAttribute('r') || rows.length + 1) - 1] = Array.from(row, (x) => x ?? '');
+    }
+    return Array.from(rows, (x) => x || []);
+  }
+  const toIsoDate = (v) => {
+    v = String(v || '').trim(); if (!v) return '';
+    if (/^\d{5}(\.\d+)?$/.test(v)) { const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(+v) * 86400000); return d.toISOString().slice(0, 10); } // Excel date number
+    let m = v.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/); if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    m = v.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/); if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    return v;
+  };
+  function rowsToClients(table, contracts) {
+    const nonEmpty = table.filter((r) => r.some((c) => String(c).trim()));
+    if (nonEmpty.length < 2) throw new Error('The sheet needs a header row and at least one client.');
+    const head = nonEmpty[0].map(normH);
+    const idx = Object.fromEntries(IMPORT_COLS.map(([k, , al]) => [k, head.findIndex((h) => al.includes(h))]));
+    if (idx.company < 0 || idx.phone < 0 || idx.email < 0) throw new Error('Columns not found. Use the template: it needs at least "Company name", "Mobile" and "Email".');
+    return nonEmpty.slice(1).map((r) => {
+      const o = {};
+      for (const [k] of IMPORT_COLS) if (idx[k] >= 0) o[k] = String(r[idx[k]] ?? '').trim();
+      if (o.phone) o.phone = o.phone.replace(/\.0+$/, '');
+      if (o.pincode) o.pincode = o.pincode.replace(/\.0+$/, '');
+      if (o.sites) o.sites = o.sites.split(/\s*[|;]\s*/).filter(Boolean).join('\n');
+      if (o.contractFrom) o.contractFrom = toIsoDate(o.contractFrom);
+      if (o.contractTo) o.contractTo = toIsoDate(o.contractTo);
+      if (o.contract) o.contract = (contracts || []).find((c) => c.toLowerCase() === o.contract.toLowerCase()) || o.contract;
+      if (!o.name && o.company) o.name = o.company;
+      return o;
+    });
+  }
+  async function importClients(engineers) {
+    const cmeta = await api('/complaints/meta').catch(() => ({ contracts: [] }));
+    let rows = [];
+    const tpl = () => {
+      const ex = ['Kalinga Steels Pvt Ltd', 'Anita Das', '9437000002', 'anita@kalingasteels.com', 'IT Manager', '', '21ABCDE1234F1Z5', 'Plot 5, Industrial Estate', 'Angul', 'Odisha', '759122',
+        'Main plant - Angul | Guest house', 'AMC', '01-04-2026', '31-03-2027', 'it@kalingasteels.com', engineers[0] ? engineers[0].phone || engineers[0].name : '', engineers[1] ? engineers[1].phone || engineers[1].name : '', ''];
+      const csv = [IMPORT_COLS.map((c) => c[1]), ex].map((r) => r.map((v) => /[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\r\n');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' })); a.download = 'motamax-client-list-template.csv'; a.click();
+    };
+    openModal(`<h2>Import client list</h2>
+      <p class="p-muted">Add all your clients at once from Excel. Each row becomes a client login (they log in with their email or mobile number). A client whose mobile or email is already in the portal is updated instead of added twice.</p>
+      <ol class="c-steps"><li><button class="p-btn sm" id="impTpl">${icon('p-download')}<span>Download the template</span></button> and fill one client per row — or use your own sheet with the same column names.</li>
+        <li>For <b>Level 1</b> and <b>Level 2 engineer</b>, type the engineer's mobile number, email or exact name (several: separate with <code>;</code>).${engineers.length ? ` Engineers: ${engineers.map((e) => `${esc(e.name)} <small class="p-muted">${esc(e.phone || '')}</small>`).join(', ')}.` : ' <b>Create the engineer logins first.</b>'}</li>
+        <li>Choose the file (Excel .xlsx or .csv), or copy the rows in Excel and paste them below.</li></ol>
+      <label class="p-block">File<input type="file" id="impFile" accept=".xlsx,.csv,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+      <label class="p-block">…or paste from Excel <small>(including the header row)</small><textarea id="impPaste" rows="4" placeholder="Company name&#9;Contact person&#9;Mobile&#9;Email …"></textarea></label>
+      <div class="p-form-row tight" style="gap:10px"><button class="p-btn p-btn-primary" id="impCheck">Check the list</button><span class="p-muted" id="impMsg"></span></div>
+      <div id="impPreview"></div>`);
+    $('#modal .p-dialog').classList.add('wide');
+    $('#impTpl').addEventListener('click', tpl);
+    const msg = (t, err) => { const m = $('#impMsg'); m.textContent = t; m.style.color = err ? '#E3342F' : ''; };
+    const table = (res) => `<div class="p-table-wrap c-imp-table"><table class="p-table"><thead><tr><th>#</th><th>Company / contact</th><th>Mobile · email</th><th>L1</th><th>L2</th><th>Result</th></tr></thead><tbody>
+      ${res.results.map((r) => { const src = rows[r.row - 1] || {}; return `<tr class="${r.ok ? '' : 'is-err'}"><td>${r.row}</td><td><b>${esc(r.company || '—')}</b><br><small class="p-muted">${esc(r.name || '')}</small></td>
+        <td>${esc(src.phone || '')}<br><small class="p-muted">${esc(src.email || '')}</small></td><td><small>${esc((r.level1 || []).join(', '))}</small></td><td><small>${esc((r.level2 || []).join(', '))}</small></td>
+        <td>${r.ok ? `<span class="p-badge" style="--bc:${r.action === 'create' ? '#22B45A' : '#1A9BD7'}">${r.action === 'create' ? 'New' : 'Update'}</span>` : `<small style="color:#E3342F">${esc(r.error)}</small>`}</td></tr>`; }).join('')}</tbody></table></div>`;
+    $('#impCheck').addEventListener('click', async () => {
+      try {
+        const file = $('#impFile').files[0]; const paste = $('#impPaste').value.trim();
+        if (!file && !paste) { msg('Choose a file or paste the rows first.', true); return; }
+        msg('Reading…');
+        let grid;
+        if (file && /\.xlsx$/i.test(file.name)) grid = await readXlsx(await file.arrayBuffer());
+        else grid = parseDelimited(file ? await file.text() : paste);
+        rows = rowsToClients(grid, cmeta.contracts);
+        if (rows.length > 1000) { msg('At most 1000 clients at a time — split the sheet.', true); return; }
+        const res = await api('/users/import', { method: 'POST', body: { rows, dryRun: true } });
+        const okRows = res.results.filter((r) => r.ok).map((r) => r.row);
+        msg(`${rows.length} rows: ${res.created} new, ${res.updated} to update${res.failed ? `, ${res.failed} with problems (fix them in the sheet and check again, or import the rest)` : ''}.`, false);
+        $('#impPreview').innerHTML = table(res) + (okRows.length ? `
+          <label class="p-check"><input type="checkbox" id="impLinks" ${res.created ? 'checked' : 'disabled'}> Email each new client a link to set their password <small class="p-muted">(from the complaint mailbox)</small></label>
+          <button class="p-btn p-btn-primary" id="impGo">Import ${okRows.length} client${okRows.length === 1 ? '' : 's'}</button>` : '');
+        $('#impGo')?.addEventListener('click', async (ev) => {
+          ev.target.disabled = true;
+          try {
+            const sel = okRows.map((n) => rows[n - 1]);
+            const r = await api('/users/import', { method: 'POST', body: { rows: sel, sendLinks: $('#impLinks').checked } });
+            closeModal();
+            toast(`Imported: ${r.created} new, ${r.updated} updated${r.failed ? `, ${r.failed} failed` : ''}${r.linksQueued ? ` · sending ${r.linksQueued} welcome email(s)` : ''}`);
+            USERS = []; route();
+          } catch (err) { ev.target.disabled = false; toast(err.message, 'err'); }
+        });
+      } catch (err) { msg(err.message, true); }
+    });
+  }
+
   /* ---------------- team, clients & engineers (admin) ---------------- */
   const USER_TABS = [['staff', 'Staff', (u) => ['admin', 'telecaller'].includes(u.role)], ['engineer', 'Field engineers', (u) => u.role === 'engineer'], ['client', 'Clients', (u) => u.role === 'client'], ['all', 'All', () => true]];
   async function viewUsers(defTab = 'staff') {
@@ -410,8 +569,11 @@
     const list = users.filter(fn);
     const active = list.filter((u) => u.active).length;
     const label = tab === 'client' ? 'Clients' : tab === 'engineer' ? 'Field engineers' : tab === 'staff' ? 'Staff' : 'Users';
-    const detail = (u) => u.role === 'client' ? [u.fixedEngineerIds.length ? 'Fixed engineer: ' + u.fixedEngineerIds.map(nameOf).filter(Boolean).join(', ') : '', u.contract, u.city].filter(Boolean).join(' · ')
-      : u.role === 'engineer' ? [u.employeeCode, u.area, u.skills.slice(0, 3).join(', ')].filter(Boolean).join(' · ') : `${openOf(u.id)} open enquiries`;
+    const clientsOf = (id, k) => users.filter((c) => c.role === 'client' && (c[k] || []).includes(id)).length;
+    const detail = (u) => u.role === 'client' ? [u.fixedEngineerIds.length ? 'L1: ' + u.fixedEngineerIds.map(nameOf).filter(Boolean).join(', ') : 'No L1 engineer',
+      (u.level2EngineerIds || []).length ? 'L2: ' + u.level2EngineerIds.map(nameOf).filter(Boolean).join(', ') : '', u.contract, u.city].filter(Boolean).join(' · ')
+      : u.role === 'engineer' ? [u.employeeCode, u.area, clientsOf(u.id, 'fixedEngineerIds') ? `L1 for ${clientsOf(u.id, 'fixedEngineerIds')} client(s)` : '',
+        clientsOf(u.id, 'level2EngineerIds') ? `L2 for ${clientsOf(u.id, 'level2EngineerIds')} client(s)` : '', u.skills.slice(0, 2).join(', ')].filter(Boolean).join(' · ') : `${openOf(u.id)} open enquiries`;
     view.innerHTML = `
       <div class="p-kpis" style="grid-template-columns:repeat(3,1fr)">
         <div class="p-kpi" style="--kc:#1A9BD7;--i:0"><small>${label}</small><b>${list.length}</b><i></i></div>
@@ -421,6 +583,7 @@
       <div class="p-card">
         <div class="c-tabs">${USER_TABS.map(([k, l, f]) => `<a href="${base}?tab=${k}" class="${k === tab ? 'on' : ''}">${l}<b>${users.filter(f).length}</b></a>`).join('')}</div>
         <div class="p-card-head"><input type="search" id="uq" placeholder="Search name, company, phone, email…" style="max-width:320px">
+          ${tab === 'client' ? `<button class="p-btn" id="impClients" style="margin-left:auto">${icon('p-upload')}<span>Import client list</span></button>` : ''}
           <button class="p-btn p-btn-primary" id="addUser">${icon('p-plus')}<span>${tab === 'client' ? 'Create client login' : tab === 'engineer' ? 'Create engineer login' : 'Create user'}</span></button></div>
         <div class="p-table-wrap"><table class="p-table p-team"><thead><tr><th>Name</th><th>Login</th><th>Phone</th><th>Role</th><th>Status</th><th>Details</th><th>Last login</th><th></th></tr></thead><tbody id="uRows">
         ${list.map((u) => `<tr class="${u.active ? '' : 'is-suspended'}" data-q="${esc([u.name, u.company, u.phone, u.email, u.username, u.city, u.employeeCode].join(' ').toLowerCase())}"><td><span class="p-avatar sm">${esc(initials(u.company || u.name))}</span> <b>${esc(u.company || u.name)}</b>${u.company ? `<br><small class="p-muted">${esc(u.name)}</small>` : ''}${u.id === ME.id ? ' <small class="p-muted">(you)</small>' : ''}</td>
@@ -434,7 +597,7 @@
             ${u.id === ME.id || u.superAdmin || !canManage(u) ? '' : u.active ? `<button class="p-btn sm p-btn-danger" data-suspend="${u.id}">Suspend</button>` : `<button class="p-btn sm p-btn-ok" data-activate="${u.id}">Reactivate</button>`}
             ${isSuper() && !u.superAdmin && u.id !== ME.id ? `<button class="p-btn sm p-btn-ghost-danger" data-delete="${u.id}">Delete</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="8" class="p-muted">No ${label.toLowerCase()} yet.</td></tr>`}
         </tbody></table></div>
-        <p class="p-hint" style="margin-top:12px">Clients see only their own complaints and reports; engineers see the complaints assigned to them. Both use only the Service section. A user you create can log in straight away with the password you set, and can change it under <b>My account</b>. <b>Reset link</b> emails them a link to choose a new password themselves. ${isSuper() ? 'As <b>super admin</b> you can manage any user and grant super admin to other admins.' : 'Admin accounts are managed by a super admin.'}</p>
+        <p class="p-hint" style="margin-top:12px">Clients see only their own complaints and reports; engineers see the complaints assigned to them, plus all complaints of the clients where they are the <b>Level 1</b> or <b>Level 2</b> engineer. New complaints go to the Level 1 engineer; escalating to Level 2 brings in and emails the Level 2 engineer. Both use only the Service section. A user you create can log in straight away with the password you set, and can change it under <b>My account</b>. <b>Reset link</b> emails them a link to choose a new password themselves. ${isSuper() ? 'As <b>super admin</b> you can manage any user and grant super admin to other admins.' : 'Admin accounts are managed by a super admin.'}</p>
       </div>`;
     $('#uq').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); $$('#uRows tr[data-q]').forEach((tr) => { tr.hidden = q && !tr.dataset.q.includes(q); }); });
     const inp = (name, labelTxt, u, attrs = '') => `<label>${labelTxt}<input name="${name}" value="${esc(u[name] || '')}" ${attrs}></label>`;
@@ -461,8 +624,14 @@
           <div class="p-form-row three"><label>Contract<select name="contract"><option value="">—</option>${(cmeta.contracts || []).map((c) => `<option ${c === u.contract ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
             ${inp('contractFrom', 'From', u, 'type="date"')}${inp('contractTo', 'To', u, 'type="date"')}</div>
           <label class="p-block">CC emails <small>(also get complaint emails, comma separated)</small><input name="ccEmails" value="${esc(u.ccEmails || '')}"></label>
-          <div class="p-block"><small>Fixed engineer <span class="p-muted">— new complaints from this client are assigned automatically (first available in the list)</span></small>
-            <div class="c-checks">${engineers.map((e) => `<label class="p-check"><input type="checkbox" name="fe" value="${e.id}" ${(u.fixedEngineerIds || []).includes(e.id) ? 'checked' : ''}> ${esc(e.name)}</label>`).join('') || '<span class="p-muted">Create field engineer logins first.</span>'}</div></div>
+        </fieldset>
+        <fieldset data-for="client"><legend>Engineers for this client</legend>
+          ${engineers.length ? `<div class="p-form-row c-levels">
+            <div class="p-block"><b>Level 1</b><small class="p-muted">Attends this client's complaints — new complaints are assigned to the first available one automatically.</small>
+              <div class="c-checks">${engineers.map((e) => `<label class="p-check"><input type="checkbox" name="fe" value="${e.id}" ${(u.fixedEngineerIds || []).includes(e.id) ? 'checked' : ''}> ${esc(e.name)}${e.area ? ` <small class="p-muted">${esc(e.area)}</small>` : ''}</label>`).join('')}</div></div>
+            <div class="p-block"><b>Level 2</b><small class="p-muted">Senior engineer — joins and is emailed when a complaint is escalated to Level 2; also takes new complaints if no Level 1 is available.</small>
+              <div class="c-checks">${engineers.map((e) => `<label class="p-check"><input type="checkbox" name="fe2" value="${e.id}" ${(u.level2EngineerIds || []).includes(e.id) ? 'checked' : ''}> ${esc(e.name)}${e.area ? ` <small class="p-muted">${esc(e.area)}</small>` : ''}</label>`).join('')}</div></div>
+          </div>` : '<p class="p-muted">Create field engineer logins first (Field engineers tab), then choose them here.</p>'}
         </fieldset>
         <fieldset data-for="engineer"><legend>Work</legend>
           <label class="p-block">Service area<input name="area" value="${esc(u.area || '')}" placeholder="e.g. Bhubaneswar, Cuttack"></label>
@@ -495,8 +664,8 @@
       f.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const fd = new FormData(f);
-        const d = Object.fromEntries([...fd.entries()].filter(([k]) => !['fe', 'sk', 'sendLink'].includes(k)));
-        const fe = $('[name=fe]', f); if (fe && !fe.disabled) d.fixedEngineerIds = fd.getAll('fe');
+        const d = Object.fromEntries([...fd.entries()].filter(([k]) => !['fe', 'fe2', 'sk', 'sendLink'].includes(k)));
+        const fe = $('[name=fe]', f); if (fe && !fe.disabled) { d.fixedEngineerIds = fd.getAll('fe'); d.level2EngineerIds = fd.getAll('fe2'); }
         if ($('[name=sk]', f) && !$('[name=sk]', f).disabled) d.skills = fd.getAll('sk');
         if (!d.username && !d.email) { toast('Give the user a username or an email.', 'err'); return; }
         const sendLink = fd.get('sendLink') && !d.password;
@@ -520,6 +689,7 @@
       });
     };
     $('#addUser').addEventListener('click', () => { openModal(form()); $('#modal .p-dialog').classList.add('wide'); bind(); });
+    $('#impClients')?.addEventListener('click', () => importClients(engineers));
     $$('[data-edit]').forEach((b) => b.addEventListener('click', () => { const u = users.find((x) => x.id === b.dataset.edit); openModal(form(u)); $('#modal .p-dialog').classList.add('wide'); bind(u); }));
     $$('[data-reset]').forEach((b) => b.addEventListener('click', async () => {
       const u = users.find((x) => x.id === b.dataset.reset);

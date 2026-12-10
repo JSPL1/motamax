@@ -361,6 +361,9 @@
     P.setTitle(c.ref);
     const team = c.engineerId === me().id || (c.supportIds || []).includes(me().id);
     const can = { work: team || isAdmin(), admin: isAdmin(), desk: isDesk(), client: isClient() };
+    const cl = (m.clients || []).find((x) => x.id === c.clientId);
+    const engName = (i) => (m.engineers || []).find((e) => e.id === i)?.name;
+    const l2Names = cl ? (cl.level2EngineerIds || []).map(engName).filter(Boolean) : [];
     const st = c.status;
     const acts = [];
     const A = (k, label, cls = '') => acts.push(`<button class="p-btn ${cls}" data-act="${k}">${label}</button>`);
@@ -484,7 +487,7 @@
           <label class="p-block">Customer feedback<textarea name="feedback" rows="2"></textarea></label>`, 'Close complaint', (d, b) => act({ action: 'close', ...d }, b)),
       reopen: () => form('Reopen complaint', note(true, can.client ? 'What is still not working?' : 'Why is it being reopened?'), 'Reopen', (d, b) => act({ action: 'reopen', note: d.note }, b)),
       cancel: () => form('Cancel complaint', note(true, 'e.g. Duplicate of CMP-26-0012 / registered by mistake'), 'Cancel complaint', (d, b) => act({ action: 'cancel', note: d.note }, b)),
-      escalate: () => form('Escalate', `<label class="p-block">Level<select name="level">${[1, 2, 3].map((l) => `<option value="${l}" ${l === Math.min(3, lvl + 1) ? 'selected' : ''}>${ESC_LEVEL[l]}</option>`).join('')}</select></label><label class="p-block">Escalated to (name)<input name="to"></label>${note(true, 'What is blocking and what is needed')}`, 'Escalate', (d, b) => act({ action: 'escalate', ...d }, b)),
+      escalate: () => form('Escalate', `<label class="p-block">Level<select name="level">${[1, 2, 3].map((l) => `<option value="${l}" ${l === Math.min(3, lvl + 1) ? 'selected' : ''}>${ESC_LEVEL[l]}</option>`).join('')}</select></label><label class="p-block">Escalated to (name)<input name="to" placeholder="${l2Names.length ? 'Level 2: ' + esc(l2Names.join(', ')) : ''}"></label>${l2Names.length ? `<p class="p-hint">At Level 2 or 3, this client's Level 2 engineer${l2Names.length > 1 ? 's' : ''} (<b>${esc(l2Names.join(', '))}</b>) join${l2Names.length > 1 ? '' : 's'} the complaint and get an email.</p>` : ''}${note(true, 'What is blocking and what is needed')}`, 'Escalate', (d, b) => act({ action: 'escalate', ...d }, b)),
       priority: () => form('Change priority', `<label class="p-block">Priority<select name="priority">${opt(m.priorities, c.priority, (p) => m.priorityLabels[p])}</select></label>${note(false, 'Reason')}`, 'Save', (d, b) => act({ action: 'priority', ...d }, b)),
       edit: () => complaintForm({}, c),
       delete: () => {
@@ -747,7 +750,7 @@
     const [m, mail] = await Promise.all([meta(true), P.api('/complaints/mail')]);
     const st = m.notify || {};
     const L = { response: 'Response (acknowledge)', attend: 'Attendance (reach site)', restore: 'Restoration', resolve: 'Resolution' };
-    const ev = st.mailEvents || { registered: true, assigned: true, resolved: true, closed: true };
+    const ev = st.mailEvents || { registered: true, assigned: true, escalated: true, resolved: true, closed: true };
     const typeRow = (t = { id: '', name: '', category: m.categories[0], priority: 'P3', common: false }) => `<tr data-id="${esc(t.id)}"><td><input name="tname" value="${esc(t.name)}" placeholder="e.g. Camera not working"></td>
       <td><select name="tcat">${opt(m.categories.includes(t.category) ? m.categories : [...m.categories, t.category], t.category)}</select></td>
       <td><select name="tpri">${opt(m.priorities, t.priority, (p) => m.priorityLabels[p])}</select></td>
@@ -760,7 +763,7 @@
         <button type="button" class="p-btn sm" id="addType" style="margin-top:10px">${icon('p-plus')}<span>Add type</span></button>
       </div>
       <div class="p-card" id="cs-mail" style="max-width:1000px"><h3>Email notifications <small>sent automatically to each person individually</small></h3>
-        <div class="c-checks">${[['registered', 'Complaint registered'], ['assigned', 'Engineer assigned'], ['resolved', 'Complaint resolved'], ['closed', 'Complaint closed']].map(([k, l]) => `<label class="p-check"><input type="checkbox" name="ev_${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+        <div class="c-checks">${[['registered', 'Complaint registered'], ['assigned', 'Engineer assigned'], ['escalated', 'Escalated (to Level 2 engineers)'], ['resolved', 'Complaint resolved'], ['closed', 'Complaint closed']].map(([k, l]) => `<label class="p-check"><input type="checkbox" name="ev_${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}</div>
         <div class="c-checks" style="margin-top:8px"><label class="p-check"><input type="checkbox" name="mailClient" ${st.mailClient !== false ? 'checked' : ''}> Email the client (login email, CC emails and the complaint's contact email)</label>
           <label class="p-check"><input type="checkbox" name="mailEngineer" ${st.mailEngineer !== false ? 'checked' : ''}> Email the assigned engineer</label></div>
         <label class="p-block">Service desk copy <small>(optional, comma separated — gets a short copy of every event)</small><input name="mailDesk" value="${esc(st.mailDesk || '')}" placeholder="e.g. service@motamaxindia.com"></label>
@@ -799,7 +802,7 @@
       for (const p of m.priorities) { sla[p] = {}; for (const k of Object.keys(L)) sla[p][k] = Number(f[`${p}.${k}`].value); }
       const types = $$('#tRows tr').map((tr) => ({ id: tr.dataset.id, name: $('[name=tname]', tr).value.trim(), category: $('[name=tcat]', tr).value, priority: $('[name=tpri]', tr).value, common: $('[name=tcommon]', tr).checked })).filter((t) => t.name);
       const body = { sla, repeatDays: Number(f.repeatDays.value), pauseOnCustomer: f.pauseOnCustomer.checked, categories: f.categories.value.split('\n').map((x) => x.trim()).filter(Boolean),
-        types, mailEvents: Object.fromEntries(['registered', 'assigned', 'resolved', 'closed'].map((k) => [k, f['ev_' + k].checked])), mailClient: f.mailClient.checked, mailEngineer: f.mailEngineer.checked, mailDesk: f.mailDesk.value };
+        types, mailEvents: Object.fromEntries(['registered', 'assigned', 'escalated', 'resolved', 'closed'].map((k) => [k, f['ev_' + k].checked])), mailClient: f.mailClient.checked, mailEngineer: f.mailEngineer.checked, mailDesk: f.mailDesk.value };
       try { await P.api('/complaints/settings', { method: 'PUT', body }); await meta(true); toast('Settings saved'); P.route(); }
       catch (err) { toast(err.message, 'err'); }
     });

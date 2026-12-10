@@ -115,7 +115,8 @@ def public_user(u):
             'superAdmin': bool(u.get('superAdmin')), 'availability': u.get('availability') or 'available',
             'createdAt': u.get('createdAt'), 'lastLoginAt': u.get('lastLoginAt'), 'owner': bool(u.get('owner')),
             **{k: u.get(k) or '' for k in (*PROFILE, *PROFILE_MULTI)},
-            'fixedEngineerIds': u.get('fixedEngineerIds') or [], 'skills': u.get('skills') or []}
+            'fixedEngineerIds': u.get('fixedEngineerIds') or [], 'level2EngineerIds': u.get('level2EngineerIds') or [],
+            'skills': u.get('skills') or []}
 
 
 def profile_from(b, cur=None):
@@ -139,10 +140,13 @@ def profile_from(b, cur=None):
         raise ApiError(400, 'GSTIN must be 15 letters / digits.')
     if out.get('gstin'):
         out['gstin'] = out['gstin'].upper()
-    if 'fixedEngineerIds' in b:
-        ids = [str(x) for x in (b.get('fixedEngineerIds') or [])][:5]
-        engs = {x['id'] for x in store.all('users') if x['role'] in ('engineer', 'admin')}
-        out['fixedEngineerIds'] = [x for x in dict.fromkeys(ids) if x in engs]
+    # Level 1 engineers (fixedEngineerIds) get the client's complaints first; Level 2 engineers take escalations
+    engs = None
+    for k in ('fixedEngineerIds', 'level2EngineerIds'):
+        if k in b:
+            engs = engs or {x['id'] for x in store.all('users') if x['role'] in ('engineer', 'admin')}
+            ids = [str(x) for x in (b.get(k) or [])]
+            out[k] = [x for x in dict.fromkeys(ids) if x in engs][:5]
     if 'skills' in b:
         out['skills'] = [clean(x, 80) for x in (b.get('skills') or [])][:30]
     return out
@@ -476,23 +480,33 @@ def _token_hash(t):
     return hashlib.sha256(('mmx-reset:' + str(t)).encode()).hexdigest()
 
 
-def send_reset_link(target, actor_name=None):
-    """Create a one-time reset link (48 h) and email it. Returns (sent, link). The link is only returned to admins when email fails."""
+def send_reset_link(target, actor_name=None, base=None):
+    """Create a one-time reset link (48 h) and email it. Returns (sent, link). The link is only returned to admins when email fails.
+    For an account that has never logged in, the email is a welcome with the link to set the first password."""
     token = secrets.token_urlsafe(32)
     exp = (datetime.now(timezone.utc) + timedelta(hours=RESET_TTL_H)).isoformat(timespec='seconds').replace('+00:00', 'Z')
     store.update('users', target['id'], lambda d: {**d, 'resetHash': _token_hash(token), 'resetExp': exp})
-    link = f"{request.host_url}reset.html?t={token}"
+    link = f"{base or request.host_url}reset.html?t={token}"
     if not target.get('email'):
         return False, link
     key = 'mail-complaints' if mailer.is_configured(mailer.load_settings(store, 'mail-complaints')) else 'mail'
     if not mailer.is_configured(mailer.load_settings(store, key)):
         return False, link
     who = f' by {actor_name}' if actor_name else ''
-    text = (f"Dear {target['name']},\n\nA password reset was requested for your Motamax portal account{who}.\n\n"
-            f"Set a new password here (the link works once and expires in {RESET_TTL_H} hours):\n{link}\n\n"
-            f"Your login: {target.get('username') or target.get('email')}\n\nIf you did not ask for this, you can ignore this email.\n\nMotamax Service Desk")
+    login = ' or '.join(x for x in dict.fromkeys([target.get('email'), target.get('username')]) if x)
+    if actor_name and not target.get('lastLoginAt'):
+        subject = 'Your Motamax service portal login'
+        text = (f"Dear {target['name']},\n\nA login has been created for you{' (' + target['company'] + ')' if target.get('company') else ''} on the Motamax service portal, "
+                f"where you can register complaints and follow them until they are resolved.\n\n"
+                f"Set your password here (the link works once and expires in {RESET_TTL_H} hours):\n{link}\n\n"
+                f"Your login: {login}\n\nMotamax Service Desk")
+    else:
+        subject = 'Reset your Motamax portal password'
+        text = (f"Dear {target['name']},\n\nA password reset was requested for your Motamax portal account{who}.\n\n"
+                f"Set a new password here (the link works once and expires in {RESET_TTL_H} hours):\n{link}\n\n"
+                f"Your login: {login}\n\nIf you did not ask for this, you can ignore this email.\n\nMotamax Service Desk")
     try:
-        mailer.send(store, target['email'], 'Reset your Motamax portal password', text, key=key)
+        mailer.send(store, target['email'], subject, text, key=key)
         return True, link
     except Exception as ex:  # noqa: BLE001
         app.logger.warning('Reset email failed: %s', ex)
@@ -903,6 +917,104 @@ def create_user():
          **profile_from(b)}
     store.insert('users', u)
     return jsonify(user=public_user(u)), 201
+
+
+IMPORT_FIELDS = ('company', 'name', 'phone', 'email', *PROFILE, *PROFILE_MULTI)
+
+
+@app.post('/api/users/import')
+def import_clients():
+    """Bulk add / update client logins from a spreadsheet. rows: [{company, name, phone, email, ..., level1, level2}].
+    dryRun only checks. A client whose mobile number or email already exists is updated, not duplicated."""
+    actor = require_admin()
+    b = body()
+    rows = b.get('rows') or []
+    if not isinstance(rows, list) or not rows:
+        raise ApiError(400, 'No rows to import.')
+    if len(rows) > 1000:
+        raise ApiError(400, 'Import at most 1000 clients at a time.')
+    dry = bool(b.get('dryRun'))
+    users = store.all('users')
+    engs = [x for x in users if x['role'] in ('engineer', 'admin') and x.get('active')]
+
+    def find_engs(txt):
+        ids, bad = [], []
+        for part in re.split(r'[;,/\n]+', str(txt or '')):
+            p = part.strip().lower()
+            if not p:
+                continue
+            m = next((e for e in engs if (phone10(p) and phone10(e.get('phone')) == phone10(p)) or (e.get('email') or '') == p
+                      or e['name'].strip().lower() == p or (e.get('username') or '') == p), None)
+            (ids.append(m['id']) if m else bad.append(part.strip()))
+        return ids, bad
+
+    results, seen, to_link = [], set(), []
+    for i, r in enumerate(rows, 1):
+        r = r if isinstance(r, dict) else {}
+        res = {'row': i, 'company': clean(r.get('company'), 160), 'name': clean(r.get('name'), 120)}
+        try:
+            email = clean(r.get('email'), 160).lower()
+            mob = phone10(r.get('phone'))
+            if not res['company']:
+                raise ApiError(400, 'Company name is missing.')
+            if not res['name']:
+                raise ApiError(400, 'Contact person is missing.')
+            if not mob:
+                raise ApiError(400, 'Mobile number must have 10 digits.')
+            if not email or not is_email(email):
+                raise ApiError(400, 'A valid email is required.')
+            if mob in seen or email in seen:
+                raise ApiError(400, 'Same mobile number or email as an earlier row.')
+            seen.update([mob, email])
+            data = {k: r[k] for k in IMPORT_FIELDS if k in r and r[k] not in (None, '')}
+            l1, bad1 = find_engs(r.get('level1'))
+            l2, bad2 = find_engs(r.get('level2'))
+            if bad1 or bad2:
+                raise ApiError(400, 'Engineer not found: ' + ', '.join(bad1 + bad2) + ' (use the engineer\'s mobile, email or exact name).')
+            if l1:
+                data['fixedEngineerIds'] = l1
+            if l2:
+                data['level2EngineerIds'] = l2
+            prof = profile_from(data)
+            same = [x for x in users if x.get('username') == mob or x.get('email') == email or x.get('username') == email]
+            if any(x['role'] != 'client' for x in same):
+                raise ApiError(409, 'This mobile number or email belongs to a staff or engineer login.')
+            if len({x['id'] for x in same}) > 1:
+                raise ApiError(409, 'The mobile number and email belong to two different clients.')
+            res['action'] = 'update' if same else 'create'
+            res['level1'] = [e['name'] for e in engs if e['id'] in l1]
+            res['level2'] = [e['name'] for e in engs if e['id'] in l2]
+            if not dry:
+                fields = {'name': res['name'], 'phone': clean(r.get('phone'), 40), 'email': email, 'username': mob, **prof}
+                if same:
+                    doc = store.update('users', same[0]['id'], lambda d: {**d, **fields})
+                else:
+                    doc = {'id': sec.new_id(), 'role': 'client', 'active': True, 'createdAt': now(), 'createdBy': actor['name'],
+                           'passHash': sec.hash_password(secrets.token_urlsafe(18)), **fields}
+                    store.insert('users', doc)
+                    users.append(doc)
+                    to_link.append(doc)
+                res['id'] = doc['id']
+            res['ok'] = True
+        except ApiError as ex:
+            res['ok'], res['error'] = False, ex.message if hasattr(ex, 'message') else str(ex)
+        results.append(res)
+    out = {'results': results, 'created': sum(1 for x in results if x.get('ok') and x['action'] == 'create'),
+           'updated': sum(1 for x in results if x.get('ok') and x['action'] == 'update'),
+           'failed': sum(1 for x in results if not x.get('ok')), 'dryRun': dry, 'linksQueued': 0}
+    if not dry and b.get('sendLinks') and to_link:
+        base = request.host_url
+        name = actor['name']
+
+        def bg():
+            for u in to_link:
+                try:
+                    send_reset_link(u, name, base)
+                except Exception as ex:  # noqa: BLE001
+                    app.logger.warning('Welcome email to %s failed: %s', u.get('email'), ex)
+        threading.Thread(target=bg, daemon=True).start()
+        out['linksQueued'] = len(to_link)
+    return jsonify(out)
 
 
 @app.patch('/api/users/<uid>')
@@ -1329,13 +1441,18 @@ def complaint_mail_messages(event, c, actor, cfg, link):
         'resolved': (f"Complaint {c['ref']} resolved", f"Your complaint has been resolved.\n\n{facts}Action taken: {c.get('actionTaken') or ''}\nResolved: {complaints.fmt_ist(c.get('resolvedAt'))}\n\n"
                      "Please confirm in the portal (Confirm & close) or reply to this email if the problem is not fixed."),
         'closed': (f"Complaint {c['ref']} closed", f"Your complaint has been closed. Thank you for confirming.\n\n{facts}" + (f"Rating: {c['rating']}/5\n" if c.get('rating') else '')),
-    }[event]
+    }.get(event)
+    esc = (c.get('escalations') or [{}])[-1]
     eng_txt = {
         'assigned': (f"Complaint {c['ref']} assigned to you — {c['customer']}", f"Complaint {c['ref']} has been assigned to you by {actor['name']}.\n\n{facts}"
                      f"Contact: {c.get('contactName') or ''} {c.get('contactPhone') or ''}\nAddress: {c.get('address') or ''}\n"
                      f"Description: {c.get('description') or '—'}\n\nPlease acknowledge and plan the visit."),
         'resolved': (f"Complaint {c['ref']} marked resolved", f"Complaint {c['ref']} was marked resolved by {actor['name']}.\n\n{facts}"),
         'closed': (f"Complaint {c['ref']} closed", f"Complaint {c['ref']} has been closed by {actor['name']}.\n\n{facts}" + (f"Customer rating: {c['rating']}/5\n" if c.get('rating') else '')),
+        'escalated': (f"Escalated (Level {esc.get('level', 2)}): complaint {c['ref']} — {c['customer']}",
+                      f"Complaint {c['ref']} has been escalated to Level {esc.get('level', 2)} by {actor['name']}.\n\nReason: {esc.get('note') or ''}\n\n{facts}"
+                      f"Engineer on it: {eng_line or 'not assigned'}\nContact: {c.get('contactName') or ''} {c.get('contactPhone') or ''}\nAddress: {c.get('address') or ''}\n"
+                      f"Description: {c.get('description') or '—'}\n\nPlease take this up as the Level 2 engineer for this client."),
     }.get(event)
     out, seen = [], set()
 
@@ -1344,7 +1461,7 @@ def complaint_mail_messages(event, c, actor, cfg, link):
         if to and is_email(to) and to not in seen:
             seen.add(to)
             out.append((to, subj, f"Dear {name},\n\n{txt}\n\nTrack it here: {link}\n\nMotamax Service Desk"))
-    if cfg['mailClient']:
+    if cfg['mailClient'] and client_txt:
         if client:
             add(client.get('email'), client['name'], *client_txt)
             for cc in (client.get('ccEmails') or '').split(','):
@@ -1352,6 +1469,11 @@ def complaint_mail_messages(event, c, actor, cfg, link):
         add(c.get('contactEmail'), c.get('contactName') or 'Customer', *client_txt)
     if cfg['mailEngineer'] and eng_txt and not (eng and eng['id'] == actor['id']):
         add(eng.get('email') if eng else None, eng['name'] if eng else '', *eng_txt)
+        if event == 'escalated':
+            for sid in (client.get('level2EngineerIds') or []) if client else []:
+                s = users.get(sid)
+                if s and s['id'] != actor['id']:
+                    add(s.get('email'), s['name'], *eng_txt)
         if event == 'assigned':
             for sid in c.get('supportIds') or []:
                 s = users.get(sid)

@@ -74,7 +74,7 @@ DEFAULT_TYPES = [
     ('pm-visit', 'Preventive maintenance visit request', 'Other', 'P4', False),
     ('other', 'Other issue', 'Other', 'P3', False),
 ]
-MAIL_EVENTS = ['registered', 'assigned', 'resolved', 'closed']
+MAIL_EVENTS = ['registered', 'assigned', 'escalated', 'resolved', 'closed']
 PRIORITY_LABEL = {'P1': 'P1 · Critical', 'P2': 'P2 · High', 'P3': 'P3 · Medium', 'P4': 'P4 · Low'}
 PHOTO_TYPES = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp'}
 MAX_PHOTO = 8 * 1024 * 1024
@@ -100,7 +100,11 @@ def init(app, store, h):
             return c.get('clientId') == u['id']
         if u['role'] in ('admin', 'telecaller'):
             return True
-        return on_team(u, c) or c.get('createdBy') == u['id']
+        if on_team(u, c) or c.get('createdBy') == u['id']:
+            return True
+        # Level 1 / Level 2 engineers of the client see all of that client's complaints
+        cl = store.get('users', c['clientId']) if c.get('clientId') else None
+        return bool(cl and u['id'] in (cl.get('fixedEngineerIds') or []) + (cl.get('level2EngineerIds') or []))
 
     def load_settings():
         doc = store.get('settings', 'complaints') or {}
@@ -119,7 +123,7 @@ def init(app, store, h):
         return {'id': x['id'], 'name': x['name'], 'company': x.get('company') or '', 'phone': x.get('phone') or '', 'email': x.get('email') or '',
                 'address': ', '.join(v for v in [x.get('address'), x.get('city'), x.get('state'), x.get('pincode')] if v),
                 'sites': [l.strip() for l in (x.get('sites') or '').split('\n') if l.strip()], 'contract': x.get('contract') or '',
-                'fixedEngineerIds': x.get('fixedEngineerIds') or []}
+                'fixedEngineerIds': x.get('fixedEngineerIds') or [], 'level2EngineerIds': x.get('level2EngineerIds') or []}
 
     def get_or_404(cid, u):
         c = store.get('complaints', cid)
@@ -367,15 +371,18 @@ def init(app, store, h):
         if h.get('notify'):
             h['notify']('registered', doc, u)
         eng = b.get('engineerId')
-        fixed = next((e for e in (store.get('users', i) for i in (client.get('fixedEngineerIds') or [] if client else []))
-                      if e and e.get('active') and e['role'] in ('engineer', 'admin')), None)
+        # Level 1 engineer first; if none is active, the Level 2 engineer
+        lv = ((client.get('fixedEngineerIds') or []) + (client.get('level2EngineerIds') or [])) if client else []
+        fixed = next((e for e in (store.get('users', i) for i in lv) if e and e.get('active') and e['role'] in ('engineer', 'admin')), None)
         if eng and is_admin(u):
             doc = do_action(doc['id'], u, {'action': 'assign', 'engineerId': eng, 'plannedAt': b.get('plannedAt'), 'note': ''})
         elif u['role'] == 'engineer' and b.get('selfAssign'):
             doc = do_action(doc['id'], u, {'action': 'assign', 'engineerId': u['id'], 'plannedAt': b.get('plannedAt'), 'note': 'Self-assigned by engineer'}, allow_self=True)
         elif fixed:
             doc = do_action(doc['id'], {'id': '_auto', 'name': 'Auto-assign', 'role': 'system'},
-                            {'action': 'assign', 'engineerId': fixed['id'], 'note': 'Fixed engineer for this client'}, allow_self=True)
+                            {'action': 'assign', 'engineerId': fixed['id'],
+                      'note': 'Level 1 engineer for this client' if fixed['id'] in (client.get('fixedEngineerIds') or []) else 'Level 2 engineer for this client (no Level 1 available)'},
+                     allow_self=True)
         return jsonify(complaint=doc), 201
 
     @app.patch('/api/complaints/<cid>')
@@ -597,9 +604,19 @@ def init(app, store, h):
                         lvl = max(1, min(3, int(b.get('level') or 1)))
                     except (TypeError, ValueError):
                         lvl = 1
+                    to = clean(b.get('to'), 120)
+                    cl = store.get('users', d['clientId']) if d.get('clientId') else None
+                    l2 = [e for e in (store.get('users', i) for i in ((cl.get('level2EngineerIds') or []) if cl else [])) if e and e.get('active')]
+                    if lvl >= 2 and l2:
+                        # the client's Level 2 engineers join the complaint as support engineers
+                        for e in l2:
+                            if e['id'] != d.get('engineerId') and e['id'] not in (d.get('supportIds') or []):
+                                d.setdefault('supportIds', []).append(e['id'])
+                                d.setdefault('supportNames', []).append(e['name'])
+                        to = to or ', '.join(e['name'] for e in l2)
                     d.setdefault('escalations', []).append({'at': now(), 'by': u['id'], 'byName': u['name'], 'level': lvl,
-                                                            'to': clean(b.get('to'), 120), 'note': note})
-                    log(d, u, 'escalated', f'Level {lvl}' + (f" to {clean(b.get('to'), 120)}" if b.get('to') else '') + ' · ' + note, level=lvl)
+                                                            'to': to, 'note': note})
+                    log(d, u, 'escalated', f'Level {lvl}' + (f" to {to}" if to else '') + ' · ' + note, level=lvl)
                 elif a == 'note':
                     state(note or b.get('followUpAt') or b.get('nextAction') is not None, 'Write a note.')
                     if 'followUpAt' in b:
@@ -633,8 +650,8 @@ def init(app, store, h):
             raise ApiError(*err['e'])
         if not doc:
             raise ApiError(404, 'Complaint not found')
-        if a in ('assign', 'resolve', 'close') and h.get('notify'):
-            h['notify']({'assign': 'assigned', 'resolve': 'resolved', 'close': 'closed'}[a], doc, u)
+        if a in ('assign', 'resolve', 'close', 'escalate') and h.get('notify'):
+            h['notify']({'assign': 'assigned', 'resolve': 'resolved', 'close': 'closed', 'escalate': 'escalated'}[a], doc, u)
         return doc
 
     def close_visit(d, u, work, outcome):
